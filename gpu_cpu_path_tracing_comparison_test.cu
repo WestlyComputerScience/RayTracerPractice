@@ -1,4 +1,3 @@
-
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -110,6 +109,788 @@ struct GPUQuadricTestCase {
     float t_min;
     float t_max;
 };
+
+struct GPUTorusBvhTestCase {
+    std::string name;
+    GPURay ray;
+    float t_min;
+    float t_max;
+};
+
+struct GPUQuarticBvhTestCase {
+    GPURay ray;
+    float t_min;
+    float t_max;
+};
+
+struct GPUQuarticDiagnosticResult {
+    double coefficients[5];
+    double roots[4];
+    int root_count;
+};
+
+
+__global__ void quartic_bvh_intersection_test_kernel(
+    const GPUBvhNode* nodes,
+    const GPUPrimitive* primitives,
+    int node_count,
+    int primitive_count,
+    const GPUQuarticBvhTestCase* tests,
+    GPUTraversalResult* results,
+    int test_count
+) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (index >= test_count) {
+        return;
+    }
+
+    const GPUQuarticBvhTestCase& test = tests[index];
+
+    results[index] = gpu_bvh_hit(
+        nodes,
+        primitives,
+        node_count,
+        primitive_count,
+        test.ray,
+        test.t_min,
+        test.t_max
+    );
+}
+
+__global__ void roman_surface_quartic_diagnostic_kernel(
+    const GPUPrimitive* primitives,
+    const GPUQuarticBvhTestCase* tests,
+    GPUQuarticDiagnosticResult* results,
+    int test_count
+) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (index >= test_count) {
+        return;
+    }
+
+    const GPUPrimitive& primitive = primitives[0];
+    const GPUQuarticBvhTestCase& test = tests[index];
+
+    const double center_x = primitive.parameters[0];
+    const double center_y = primitive.parameters[1];
+    const double center_z = primitive.parameters[2];
+    const double scale = primitive.parameters[3];
+    const double shape_mu = primitive.parameters[4];
+
+    const double ox = (test.ray.origin_x - center_x) / scale;
+    const double oy = (test.ray.origin_y - center_y) / scale;
+    const double oz = (test.ray.origin_z - center_z) / scale;
+
+    const double dx = test.ray.direction_x / scale;
+    const double dy = test.ray.direction_y / scale;
+    const double dz = test.ray.direction_z / scale;
+
+    const double dx2 = dx * dx;
+    const double dy2 = dy * dy;
+    const double dz2 = dz * dz;
+
+    const double ox2 = ox * ox;
+    const double oy2 = oy * oy;
+    const double oz2 = oz * oz;
+
+    const double c4 =
+        dx2 * dy2 + dy2 * dz2 + dz2 * dx2;
+
+    const double c3 =
+        2.0 * (
+            ox * dx * (dy2 + dz2)
+            + oy * dy * (dx2 + dz2)
+            + oz * dz * (dx2 + dy2)
+        );
+
+    const double c2 =
+        ox2 * (dy2 + dz2)
+        + oy2 * (dx2 + dz2)
+        + oz2 * (dx2 + dy2)
+        + 4.0 * (
+            ox * dx * oy * dy
+            + oy * dy * oz * dz
+            + oz * dz * ox * dx
+        );
+
+    const double c1 =
+        2.0 * (
+            ox * dx * (oy2 + oz2)
+            + oy * dy * (ox2 + oz2)
+            + oz * dz * (ox2 + oy2)
+        );
+
+    const double c0 =
+        ox2 * oy2 + oy2 * oz2 + oz2 * ox2;
+
+    const double l3 = dx * dy * dz;
+    const double l2 = ox * dy * dz + oy * dx * dz + oz * dx * dy;
+    const double l1 = ox * oy * dz + ox * oz * dy + oy * oz * dx;
+    const double l0 = ox * oy * oz;
+
+    GPUQuarticDiagnosticResult result{};
+    result.coefficients[0] = c4;
+    result.coefficients[1] = c3 - shape_mu * l3;
+    result.coefficients[2] = c2 - shape_mu * l2;
+    result.coefficients[3] = c1 - shape_mu * l1;
+    result.coefficients[4] = c0 - shape_mu * l0;
+
+    GPUQuarticRoots roots{};
+    result.root_count = gpu_solve_polynomial_degree_4(
+        result.coefficients[0],
+        result.coefficients[1],
+        result.coefficients[2],
+        result.coefficients[3],
+        result.coefficients[4],
+        roots
+    );
+
+    for (int i = 0; i < result.root_count; ++i) {
+        result.roots[i] = roots.values[i];
+    }
+
+    results[index] = result;
+}
+
+
+void run_gpu_quartic_shape_bvh_tests(
+    const char* shape_name,
+    const std::shared_ptr<Hittable>& shape,
+    const Point3& center,
+    float ray_distance
+) {
+    constexpr int directions_per_axis = 3;
+    constexpr float ray_t_min = 0.001f;
+    constexpr float ray_t_max = 100000.0f;
+    constexpr float tolerance = 1e-3f;
+
+    // Build an isolated CPU scene containing this shape.
+    HittableList world;
+    world.add(shape);
+
+    GPUScene gpu_scene = build_gpu_scene_from_list(world);
+
+    if (gpu_scene.primitives.size() != 1 ||
+        gpu_scene.bvh_nodes.empty()) {
+        throw std::runtime_error(
+            std::string(shape_name) +
+            ": GPU scene did not contain exactly one primitive."
+        );
+    }
+
+    const RomanSurface* roman_surface =
+        dynamic_cast<const RomanSurface*>(shape.get());
+
+    // Generate 26 deterministic rays directed through the shape center.
+    std::vector<GPUQuarticBvhTestCase> tests;
+
+    for (int x = -1; x <= 1; ++x) {
+        for (int y = -1; y <= 1; ++y) {
+            for (int z = -1; z <= 1; ++z) {
+                if (x == 0 && y == 0 && z == 0) {
+                    continue;
+                }
+
+                const double length = std::sqrt(
+                    static_cast<double>(x * x + y * y + z * z)
+                );
+
+                const float direction_x =
+                    static_cast<float>(x / length);
+
+                const float direction_y =
+                    static_cast<float>(y / length);
+
+                const float direction_z =
+                    static_cast<float>(z / length);
+
+                GPURay ray{};
+
+                ray.origin_x =
+                    center.x() + direction_x * ray_distance;
+
+                ray.origin_y =
+                    center.y() + direction_y * ray_distance;
+
+                ray.origin_z =
+                    center.z() + direction_z * ray_distance;
+
+                ray.direction_x = -direction_x;
+                ray.direction_y = -direction_y;
+                ray.direction_z = -direction_z;
+
+                tests.push_back({
+                    ray,
+                    ray_t_min,
+                    ray_t_max
+                });
+            }
+        }
+    }
+
+    const int test_count = static_cast<int>(tests.size());
+
+    GPUBvhNode* device_nodes = nullptr;
+    GPUPrimitive* device_primitives = nullptr;
+    GPUQuarticBvhTestCase* device_tests = nullptr;
+    GPUTraversalResult* device_results = nullptr;
+
+    auto check_cuda = [](cudaError_t error, const char* operation) {
+        if (error != cudaSuccess) {
+            throw std::runtime_error(
+                std::string(operation) +
+                ": " +
+                cudaGetErrorString(error)
+            );
+        }
+    };
+
+    // Allocate GPU memory.
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_nodes),
+            gpu_scene.bvh_nodes.size() * sizeof(GPUBvhNode)
+        ),
+        "Allocating quartic BVH nodes"
+    );
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_primitives),
+            gpu_scene.primitives.size() * sizeof(GPUPrimitive)
+        ),
+        "Allocating quartic primitives"
+    );
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_tests),
+            test_count * sizeof(GPUQuarticBvhTestCase)
+        ),
+        "Allocating quartic test inputs"
+    );
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_results),
+            test_count * sizeof(GPUTraversalResult)
+        ),
+        "Allocating quartic test results"
+    );
+
+    // Upload scene and test data.
+    check_cuda(
+        cudaMemcpy(
+            device_nodes,
+            gpu_scene.bvh_nodes.data(),
+            gpu_scene.bvh_nodes.size() * sizeof(GPUBvhNode),
+            cudaMemcpyHostToDevice
+        ),
+        "Uploading quartic BVH nodes"
+    );
+
+    check_cuda(
+        cudaMemcpy(
+            device_primitives,
+            gpu_scene.primitives.data(),
+            gpu_scene.primitives.size() * sizeof(GPUPrimitive),
+            cudaMemcpyHostToDevice
+        ),
+        "Uploading quartic primitives"
+    );
+
+    check_cuda(
+        cudaMemcpy(
+            device_tests,
+            tests.data(),
+            test_count * sizeof(GPUQuarticBvhTestCase),
+            cudaMemcpyHostToDevice
+        ),
+        "Uploading quartic test inputs"
+    );
+
+    // Run GPU BVH intersections.
+    quartic_bvh_intersection_test_kernel<<<
+        (test_count + 127) / 128,
+        128
+    >>>(
+        device_nodes,
+        device_primitives,
+        static_cast<int>(gpu_scene.bvh_nodes.size()),
+        static_cast<int>(gpu_scene.primitives.size()),
+        device_tests,
+        device_results,
+        test_count
+    );
+
+    check_cuda(
+        cudaGetLastError(),
+        "Launching quartic BVH intersection kernel"
+    );
+
+    check_cuda(
+        cudaDeviceSynchronize(),
+        "Synchronizing quartic BVH intersection kernel"
+    );
+
+    std::vector<GPUTraversalResult> results(test_count);
+
+    check_cuda(
+        cudaMemcpy(
+            results.data(),
+            device_results,
+            test_count * sizeof(GPUTraversalResult),
+            cudaMemcpyDeviceToHost
+        ),
+        "Downloading quartic test results"
+    );
+
+    if (roman_surface != nullptr) {
+        GPUQuarticDiagnosticResult* device_diagnostics = nullptr;
+
+        check_cuda(
+            cudaMalloc(
+                reinterpret_cast<void**>(&device_diagnostics),
+                test_count * sizeof(GPUQuarticDiagnosticResult)
+            ),
+            "Allocating RomanSurface quartic diagnostics"
+        );
+
+        roman_surface_quartic_diagnostic_kernel<<<
+            (test_count + 127) / 128,
+            128
+        >>>(
+            device_primitives,
+            device_tests,
+            device_diagnostics,
+            test_count
+        );
+
+        check_cuda(
+            cudaGetLastError(),
+            "Launching RomanSurface quartic diagnostic kernel"
+        );
+
+        check_cuda(
+            cudaDeviceSynchronize(),
+            "Synchronizing RomanSurface quartic diagnostic kernel"
+        );
+
+        std::vector<GPUQuarticDiagnosticResult> gpu_diagnostics(test_count);
+
+        check_cuda(
+            cudaMemcpy(
+                gpu_diagnostics.data(),
+                device_diagnostics,
+                test_count * sizeof(GPUQuarticDiagnosticResult),
+                cudaMemcpyDeviceToHost
+            ),
+            "Downloading RomanSurface quartic diagnostics"
+        );
+
+        cudaFree(device_diagnostics);
+
+        const std::streamsize previous_precision = std::cout.precision();
+        std::cout << std::setprecision(17)
+                  << "\nRomanSurface quartic solver diagnostics ("
+                  << test_count << " rays):\n";
+
+        for (int i = 0; i < test_count; ++i) {
+            const GPUQuarticBvhTestCase& test = tests[i];
+            const Ray cpu_ray(
+                Point3(
+                    test.ray.origin_x,
+                    test.ray.origin_y,
+                    test.ray.origin_z
+                ),
+                Vec3(
+                    test.ray.direction_x,
+                    test.ray.direction_y,
+                    test.ray.direction_z
+                )
+            );
+
+            const Point3 local_origin =
+                (cpu_ray.origin() - roman_surface->get_center()) /
+                roman_surface->get_scale();
+            const Vec3 local_direction =
+                cpu_ray.direction() / roman_surface->get_scale();
+
+            const real ox = local_origin.x();
+            const real oy = local_origin.y();
+            const real oz = local_origin.z();
+            const real dx = local_direction.x();
+            const real dy = local_direction.y();
+            const real dz = local_direction.z();
+
+            const real ox2 = ox * ox;
+            const real oy2 = oy * oy;
+            const real oz2 = oz * oz;
+            const real dx2 = dx * dx;
+            const real dy2 = dy * dy;
+            const real dz2 = dz * dz;
+            const real ox_dx = ox * dx;
+            const real oy_dy = oy * dy;
+            const real oz_dz = oz * dz;
+
+            const real c4 =
+                dx2 * dy2 + dy2 * dz2 + dz2 * dx2;
+            const real c3 =
+                2.0 * (
+                    ox_dx * (dy2 + dz2)
+                    + oy_dy * (dx2 + dz2)
+                    + oz_dz * (dx2 + dy2)
+                );
+            const real c2 =
+                ox2 * (dy2 + dz2)
+                + oy2 * (dx2 + dz2)
+                + oz2 * (dx2 + dy2)
+                + 4.0 * (
+                    ox_dx * oy_dy
+                    + oy_dy * oz_dz
+                    + oz_dz * ox_dx
+                );
+            const real c1 =
+                2.0 * (
+                    ox_dx * (oy2 + oz2)
+                    + oy_dy * (ox2 + oz2)
+                    + oz_dz * (ox2 + oy2)
+                );
+            const real c0 =
+                ox2 * oy2 + oy2 * oz2 + oz2 * ox2;
+
+            const real l3 = dx * dy * dz;
+            const real l2 = ox * dy * dz + oy * dx * dz + oz * dx * dy;
+            const real l1 = ox * oy * dz + ox * oz * dy + oy * oz * dx;
+            const real l0 = ox * oy * oz;
+            const real shape_mu = roman_surface->get_shape_mu();
+
+            const real cpu_coefficients[5] = {
+                c4,
+                c3 - shape_mu * l3,
+                c2 - shape_mu * l2,
+                c1 - shape_mu * l1,
+                c0 - shape_mu * l0
+            };
+
+            std::vector<real> cpu_roots;
+            const int cpu_root_count = solve_polynomial_degree_4(
+                cpu_coefficients[0],
+                cpu_coefficients[1],
+                cpu_coefficients[2],
+                cpu_coefficients[3],
+                cpu_coefficients[4],
+                cpu_roots
+            );
+
+            const GPUQuarticDiagnosticResult& gpu = gpu_diagnostics[i];
+            std::cout
+                << "  Ray " << i
+                << " origin=(" << test.ray.origin_x << ", "
+                << test.ray.origin_y << ", " << test.ray.origin_z << ")"
+                << " direction=(" << test.ray.direction_x << ", "
+                << test.ray.direction_y << ", " << test.ray.direction_z
+                << ")\n"
+                << "    CPU coefficients=("
+                << cpu_coefficients[0] << ", " << cpu_coefficients[1]
+                << ", " << cpu_coefficients[2] << ", "
+                << cpu_coefficients[3] << ", " << cpu_coefficients[4]
+                << ") root_count=" << cpu_root_count << '\n'
+                << "    GPU coefficients=("
+                << gpu.coefficients[0] << ", " << gpu.coefficients[1]
+                << ", " << gpu.coefficients[2] << ", "
+                << gpu.coefficients[3] << ", " << gpu.coefficients[4]
+                << ") root_count=" << gpu.root_count << '\n';
+
+            const Interval ray_interval(test.t_min, test.t_max);
+            for (int root_index = 0; root_index < cpu_root_count; ++root_index) {
+                const real root = cpu_roots[root_index];
+                const Point3 local_point =
+                    (cpu_ray.at(root) - roman_surface->get_center()) /
+                    roman_surface->get_scale();
+                const bool t_pass =
+                    root > 0.0001 && ray_interval.surrounds(root);
+                const bool clipping_pass =
+                    std::abs(local_point.x()) <= 1.05 &&
+                    std::abs(local_point.y()) <= 1.05 &&
+                    std::abs(local_point.z()) <= 1.05;
+
+                std::cout
+                    << "      CPU root[" << root_index << "]=" << root
+                    << " t/epsilon=" << (t_pass ? "PASS" : "FAIL")
+                    << " clipping=" << (clipping_pass ? "PASS" : "FAIL")
+                    << " accepted=" << (t_pass && clipping_pass ? "YES" : "NO")
+                    << '\n';
+            }
+
+            const GPUPrimitive& gpu_primitive = gpu_scene.primitives[0];
+            const double gpu_scale = gpu_primitive.parameters[3];
+            const double gpu_ox =
+                (test.ray.origin_x - gpu_primitive.parameters[0]) / gpu_scale;
+            const double gpu_oy =
+                (test.ray.origin_y - gpu_primitive.parameters[1]) / gpu_scale;
+            const double gpu_oz =
+                (test.ray.origin_z - gpu_primitive.parameters[2]) / gpu_scale;
+            const double gpu_dx = test.ray.direction_x / gpu_scale;
+            const double gpu_dy = test.ray.direction_y / gpu_scale;
+            const double gpu_dz = test.ray.direction_z / gpu_scale;
+
+            for (int root_index = 0; root_index < gpu.root_count; ++root_index) {
+                const double root = gpu.roots[root_index];
+                const double x = gpu_ox + root * gpu_dx;
+                const double y = gpu_oy + root * gpu_dy;
+                const double z = gpu_oz + root * gpu_dz;
+                const bool t_pass =
+                    root > 0.0001 &&
+                    root > test.t_min &&
+                    root < test.t_max;
+                const bool clipping_pass =
+                    std::fabs(x) <= 1.05 &&
+                    std::fabs(y) <= 1.05 &&
+                    std::fabs(z) <= 1.05;
+
+                std::cout
+                    << "      GPU root[" << root_index << "]=" << root
+                    << " t/epsilon=" << (t_pass ? "PASS" : "FAIL")
+                    << " clipping=" << (clipping_pass ? "PASS" : "FAIL")
+                    << " accepted=" << (t_pass && clipping_pass ? "YES" : "NO")
+                    << '\n';
+            }
+        }
+
+        std::cout.precision(previous_precision);
+    }
+
+    // Compare CPU and GPU intersections.
+    int passed = 0;
+    int failed = 0;
+    int cpu_hits = 0;
+    int gpu_hits = 0;
+
+    int hit_mismatches = 0;
+    int primitive_mismatches = 0;
+    int distance_mismatches = 0;
+    int position_mismatches = 0;
+    int normal_mismatches = 0;
+    int stack_overflows = 0;
+
+    for (int i = 0; i < test_count; ++i) {
+        const GPUQuarticBvhTestCase& test = tests[i];
+        const GPUTraversalResult& gpu_result = results[i];
+
+        const Ray cpu_ray(
+            Point3(
+                test.ray.origin_x,
+                test.ray.origin_y,
+                test.ray.origin_z
+            ),
+            Vec3(
+                test.ray.direction_x,
+                test.ray.direction_y,
+                test.ray.direction_z
+            )
+        );
+
+        HitRecord cpu_record;
+
+        const bool cpu_hit = world.hit(
+            cpu_ray,
+            Interval(test.t_min, test.t_max),
+            cpu_record
+        );
+
+        const bool gpu_hit = gpu_result.hit != 0;
+
+        if (cpu_hit) {
+            ++cpu_hits;
+        }
+
+        if (gpu_hit) {
+            ++gpu_hits;
+        }
+
+        bool test_passed = true;
+
+        if (cpu_hit != gpu_hit) {
+            ++hit_mismatches;
+            test_passed = false;
+        }
+
+        if (gpu_result.stack_overflow != 0) {
+            ++stack_overflows;
+            test_passed = false;
+        }
+
+        if (cpu_hit && gpu_hit) {
+            if (gpu_result.primitive_index != 0) {
+                ++primitive_mismatches;
+                test_passed = false;
+            }
+
+            if (std::fabs(cpu_record.t - gpu_result.t) > tolerance) {
+                ++distance_mismatches;
+                test_passed = false;
+            }
+
+            if (
+                std::fabs(cpu_record.p.x() - gpu_result.position_x) > tolerance ||
+                std::fabs(cpu_record.p.y() - gpu_result.position_y) > tolerance ||
+                std::fabs(cpu_record.p.z() - gpu_result.position_z) > tolerance
+            ) {
+                ++position_mismatches;
+                test_passed = false;
+            }
+
+            if (
+                std::fabs(cpu_record.normal.x() - gpu_result.normal_x) > tolerance ||
+                std::fabs(cpu_record.normal.y() - gpu_result.normal_y) > tolerance ||
+                std::fabs(cpu_record.normal.z() - gpu_result.normal_z) > tolerance
+            ) {
+                ++normal_mismatches;
+                test_passed = false;
+            }
+        }
+
+        if (test_passed) {
+            ++passed;
+        }
+        else {
+            ++failed;
+
+            std::cout
+                << "  [FAIL] Ray " << i
+                << " | CPU hit: " << cpu_hit
+                << " | GPU hit: " << gpu_hit;
+
+            if (cpu_hit && gpu_hit) {
+                std::cout
+                    << " | CPU t: " << cpu_record.t
+                    << " | GPU t: " << gpu_result.t;
+            }
+
+            std::cout << '\n';
+        }
+    }
+
+    // Release GPU memory.
+    cudaFree(device_nodes);
+    cudaFree(device_primitives);
+    cudaFree(device_tests);
+    cudaFree(device_results);
+
+    std::cout
+        << "\n" << shape_name << " BVH intersection tests:\n"
+        << "  Passed: " << passed << "/" << test_count << '\n'
+        << "  Failed: " << failed << '\n'
+        << "  CPU hits: " << cpu_hits << '\n'
+        << "  GPU hits: " << gpu_hits << '\n'
+        << "  Hit mismatches: " << hit_mismatches << '\n'
+        << "  Primitive mismatches: " << primitive_mismatches << '\n'
+        << "  Distance mismatches: " << distance_mismatches << '\n'
+        << "  Position mismatches: " << position_mismatches << '\n'
+        << "  Normal mismatches: " << normal_mismatches << '\n'
+        << "  Stack overflows: " << stack_overflows << '\n';
+
+    if (cpu_hits == 0) {
+        throw std::runtime_error(
+            std::string(shape_name) +
+            ": Test rays did not produce any CPU intersections."
+        );
+    }
+
+    if (failed > 0) {
+        throw std::runtime_error(
+            std::string(shape_name) +
+            ": CPU/GPU BVH intersection tests failed."
+        );
+    }
+
+    std::cout << "  [PASS] " << shape_name << '\n';
+}
+
+
+void run_gpu_quartic_bvh_intersection_tests() {
+    const auto material = make_shared<Lambertian>(
+        Color(0.7, 0.7, 0.7)
+    );
+
+    const Point3 center(0, 0, 0);
+    constexpr real scale = 40.0;
+
+    std::cout << "\nTesting CPU/GPU ChairSurface BVH intersections...\n";
+
+    run_gpu_quartic_shape_bvh_tests(
+        "ChairSurface",
+        make_shared<ChairSurface>(
+            center,
+            1.0,
+            2.0,
+            scale,
+            material
+        ),
+        center,
+        scale * 4.0
+    );
+
+    std::cout << "\nTesting CPU/GPU KummerSurface BVH intersections...\n";
+
+    run_gpu_quartic_shape_bvh_tests(
+        "KummerSurface",
+        make_shared<KummerSurface>(
+            center,
+            1.0,
+            scale,
+            material
+        ),
+        center,
+        scale * 4.0
+    );
+
+    // std::cout << "\nTesting CPU/GPU RomanSurface BVH intersections...\n";
+
+    // run_gpu_quartic_shape_bvh_tests(
+    //     "RomanSurface",
+    //     make_shared<RomanSurface>(
+    //         center,
+    //         scale,
+    //         material,
+    //         1.0
+    //     ),
+    //     center,
+    //     scale * 4.0
+    // );
+
+    std::cout << "\nTesting CPU/GPU GoursatSurface BVH intersections...\n";
+
+    run_gpu_quartic_shape_bvh_tests(
+        "GoursatSurface",
+        make_shared<GoursatSurface>(
+            center,
+            1.0,
+            0.0,
+            -1.0,
+            0.1,
+            material
+        ),
+        center,
+        4.0
+    );
+
+    std::cout << "\nTesting CPU/GPU TangleCube BVH intersections...\n";
+
+    run_gpu_quartic_shape_bvh_tests(
+        "TangleCube",
+        make_shared<TangleCube>(
+            center,
+            scale,
+            material
+        ),
+        center,
+        scale * 4.0
+    );
+}
 
 __global__ void cone_intersection_test_kernel(
     const GPUPrimitive* primitives,
@@ -297,6 +1078,34 @@ __global__ void cone_bvh_intersection_test_kernel(
     }
 
     const GPUConeTestInput& test = tests[index];
+
+    results[index] = gpu_bvh_hit(
+        nodes,
+        primitives,
+        node_count,
+        primitive_count,
+        test.ray,
+        test.t_min,
+        test.t_max
+    );
+}
+
+__global__ void torus_bvh_intersection_test_kernel(
+    const GPUBvhNode* nodes,
+    const GPUPrimitive* primitives,
+    int node_count,
+    int primitive_count,
+    const GPUTorusBvhTestCase* tests,
+    GPUTraversalResult* results,
+    int test_count
+) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (index >= test_count) {
+        return;
+    }
+
+    const GPUTorusBvhTestCase& test = tests[index];
 
     results[index] = gpu_bvh_hit(
         nodes,
@@ -497,6 +1306,21 @@ __global__ void compare_bvh_and_linear_kernel(
                 normal_z
             );
         }
+        else if (primitive.type == GPUPrimitiveType::Torus) {
+            primitive_hit = gpu_torus_hit(
+                primitive,
+                ray,
+                0.001f,
+                linear_t,
+                hit_t,
+                hit_x,
+                hit_y,
+                hit_z,
+                normal_x,
+                normal_y,
+                normal_z
+            );
+        }
 
         if (primitive_hit) {
             linear_hit = 1;
@@ -505,7 +1329,82 @@ __global__ void compare_bvh_and_linear_kernel(
         }
     }
 
-    // 3. Store both results.
+    // 3. Print detailed information for Ray 84.
+    if (index == 84) {
+        printf(
+            "\n========== RAY 84 DIAGNOSTIC ==========\n"
+        );
+
+        printf(
+            "Origin: (%f, %f, %f)\n",
+            ray.origin_x,
+            ray.origin_y,
+            ray.origin_z
+        );
+
+        printf(
+            "Direction: (%f, %f, %f)\n",
+            ray.direction_x,
+            ray.direction_y,
+            ray.direction_z
+        );
+
+        printf(
+            "BVH hit: %d, primitive: %d, t: %.9f\n",
+            bvh_result.hit,
+            bvh_result.primitive_index,
+            bvh_result.t
+        );
+
+        printf(
+            "Linear hit: %d, primitive: %d, t: %.9f\n",
+            linear_hit,
+            linear_primitive_index,
+            linear_t
+        );
+
+        if (bvh_result.primitive_index >= 0 &&
+            bvh_result.primitive_index < primitive_count) {
+
+            const GPUPrimitive& p =
+                primitives[bvh_result.primitive_index];
+
+            printf(
+                "BVH primitive type: %d\n",
+                static_cast<int>(p.type)
+            );
+
+            printf(
+                "BVH bounds: min=(%f,%f,%f), max=(%f,%f,%f)\n",
+                p.min_x, p.min_y, p.min_z,
+                p.max_x, p.max_y, p.max_z
+            );
+        }
+
+        if (linear_primitive_index >= 0 &&
+            linear_primitive_index < primitive_count) {
+
+            const GPUPrimitive& p =
+                primitives[linear_primitive_index];
+
+            printf(
+                "Linear primitive type: %d\n",
+                static_cast<int>(p.type)
+            );
+
+            printf(
+                "Linear bounds: min=(%f,%f,%f), max=(%f,%f,%f)\n",
+                p.min_x, p.min_y, p.min_z,
+                p.max_x, p.max_y, p.max_z
+            );
+        }
+
+        printf(
+            "=======================================\n"
+        );
+    }
+
+    // 4. Store both results.
     GPUHitComparison comparison{};
 
     comparison.bvh_hit = bvh_result.hit;
@@ -2013,6 +2912,362 @@ void run_gpu_cone_bvh_intersection_tests() {
     }
 }
 
+void run_gpu_torus_bvh_intersection_tests() {
+    // --------------------------------------------------
+    // 1. Construct an isolated CPU Torus scene.
+    // --------------------------------------------------
+
+    constexpr real major_radius = 40.0;
+    constexpr real minor_radius = 10.0;
+
+    const Point3 center(180, 100, 300);
+
+    auto torus_material = make_shared<Lambertian>(
+        Color(0.15, 0.55, 0.75)
+    );
+
+    auto torus = make_shared<Torus>(
+        center,
+        major_radius,
+        minor_radius,
+        torus_material
+    );
+
+    HittableList torus_world;
+    torus_world.add(torus);
+
+    // --------------------------------------------------
+    // 2. Build and upload an isolated GPU BVH.
+    // --------------------------------------------------
+
+    GPUScene host_scene = build_gpu_scene_from_list(torus_world);
+
+    if (host_scene.primitives.size() != 1) {
+        throw std::runtime_error(
+            "Expected exactly one Torus in the isolated BVH test scene."
+        );
+    }
+
+    GPUDeviceScene device_scene = upload_gpu_scene(host_scene);
+
+    // --------------------------------------------------
+    // 3. Construct targeted rays.
+    //
+    // These reproduce the five direct Torus tests,
+    // scaled by 20 and translated to the Torus center.
+    //
+    // Directions remain unchanged, so t values and
+    // interval limits are scaled by 20.
+    // --------------------------------------------------
+
+    const std::vector<GPUTorusBvhTestCase> tests = {
+        {
+            "Four intersections, nearest root through BVH",
+            GPURay{
+                180.0f, 100.0f, 200.0f,
+                0.0f, 0.0f, 1.0f
+            },
+            0.002f,
+            2000.0f
+        },
+        {
+            "Ray through Torus hole through BVH",
+            GPURay{
+                180.0f, 0.0f, 300.0f,
+                0.0f, 1.0f, 0.0f
+            },
+            0.002f,
+            2000.0f
+        },
+        {
+            "Two intersections through BVH",
+            GPURay{
+                220.0f, 100.0f, 200.0f,
+                0.0f, 0.0f, 1.0f
+            },
+            0.002f,
+            2000.0f
+        },
+        {
+            "Interval excludes nearest intersection through BVH",
+            GPURay{
+                180.0f, 100.0f, 200.0f,
+                0.0f, 0.0f, 1.0f
+            },
+            60.0f,
+            2000.0f
+        },
+        {
+            "Ray misses Torus through BVH",
+            GPURay{
+                280.0f, 200.0f, 200.0f,
+                0.0f, 0.0f, 1.0f
+            },
+            0.002f,
+            2000.0f
+        }
+    };
+
+    const int test_count = static_cast<int>(tests.size());
+
+    // --------------------------------------------------
+    // 4. Allocate GPU test memory.
+    // --------------------------------------------------
+
+    GPUTorusBvhTestCase* device_tests = nullptr;
+    GPUTraversalResult* device_results = nullptr;
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_tests),
+            test_count * sizeof(GPUTorusBvhTestCase)
+        ),
+        "Allocating Torus BVH test inputs"
+    );
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_results),
+            test_count * sizeof(GPUTraversalResult)
+        ),
+        "Allocating Torus BVH test results"
+    );
+
+    // --------------------------------------------------
+    // 5. Copy test inputs to the GPU.
+    // --------------------------------------------------
+
+    check_cuda(
+        cudaMemcpy(
+            device_tests,
+            tests.data(),
+            test_count * sizeof(GPUTorusBvhTestCase),
+            cudaMemcpyHostToDevice
+        ),
+        "Copying Torus BVH test inputs"
+    );
+
+    // --------------------------------------------------
+    // 6. Execute GPU BVH tests.
+    // --------------------------------------------------
+
+    constexpr int threads_per_block = 32;
+
+    const int blocks =
+        (test_count + threads_per_block - 1) /
+        threads_per_block;
+
+    torus_bvh_intersection_test_kernel<<<
+        blocks,
+        threads_per_block
+    >>>(
+        device_scene.bvh_nodes,
+        device_scene.primitives,
+        static_cast<int>(device_scene.bvh_node_count),
+        static_cast<int>(device_scene.primitive_count),
+        device_tests,
+        device_results,
+        test_count
+    );
+
+    check_cuda(
+        cudaGetLastError(),
+        "Launching Torus BVH intersection tests"
+    );
+
+    check_cuda(
+        cudaDeviceSynchronize(),
+        "Executing Torus BVH intersection tests"
+    );
+
+    // --------------------------------------------------
+    // 7. Copy GPU results back to the CPU.
+    // --------------------------------------------------
+
+    std::vector<GPUTraversalResult> gpu_results(test_count);
+
+    check_cuda(
+        cudaMemcpy(
+            gpu_results.data(),
+            device_results,
+            test_count * sizeof(GPUTraversalResult),
+            cudaMemcpyDeviceToHost
+        ),
+        "Copying Torus BVH test results"
+    );
+
+    // --------------------------------------------------
+    // 8. Compare GPU BVH results against CPU Torus hits.
+    // --------------------------------------------------
+
+    constexpr double tolerance = 1e-4;
+
+    int hit_mismatches = 0;
+    int primitive_mismatches = 0;
+    int distance_mismatches = 0;
+    int position_mismatches = 0;
+    int normal_mismatches = 0;
+    int stack_overflows = 0;
+
+    std::cout
+        << "\n========================================\n"
+        << "CPU / GPU TORUS BVH INTERSECTION TEST\n"
+        << "========================================\n";
+
+    for (int i = 0; i < test_count; i++) {
+        const GPUTorusBvhTestCase& test = tests[i];
+        const GPUTraversalResult& gpu = gpu_results[i];
+
+        const Point3 origin(
+            test.ray.origin_x,
+            test.ray.origin_y,
+            test.ray.origin_z
+        );
+
+        const Vec3 direction(
+            test.ray.direction_x,
+            test.ray.direction_y,
+            test.ray.direction_z
+        );
+
+        const Ray cpu_ray(origin, direction);
+
+        HitRecord cpu_record;
+
+        const bool cpu_hit = torus_world.hit(
+            cpu_ray,
+            Interval(test.t_min, test.t_max),
+            cpu_record
+        );
+
+        bool test_failed = false;
+
+        if (static_cast<int>(cpu_hit) != gpu.hit) {
+            hit_mismatches++;
+            test_failed = true;
+        }
+
+        if (gpu.stack_overflow) {
+            stack_overflows++;
+            test_failed = true;
+        }
+
+        if (cpu_hit && gpu.hit) {
+            if (gpu.primitive_index != 0) {
+                primitive_mismatches++;
+                test_failed = true;
+            }
+
+            if (
+                std::fabs(
+                    static_cast<double>(cpu_record.t) - gpu.t
+                ) > tolerance
+            ) {
+                distance_mismatches++;
+                test_failed = true;
+            }
+
+            if (
+                std::fabs(
+                    static_cast<double>(cpu_record.p.x()) -
+                    gpu.position_x
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.p.y()) -
+                    gpu.position_y
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.p.z()) -
+                    gpu.position_z
+                ) > tolerance
+            ) {
+                position_mismatches++;
+                test_failed = true;
+            }
+
+            if (
+                std::fabs(
+                    static_cast<double>(cpu_record.normal.x()) -
+                    gpu.normal_x
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.normal.y()) -
+                    gpu.normal_y
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.normal.z()) -
+                    gpu.normal_z
+                ) > tolerance
+            ) {
+                normal_mismatches++;
+                test_failed = true;
+            }
+        }
+
+        std::cout
+            << (test_failed ? "[FAIL] " : "[PASS] ")
+            << test.name
+            << '\n';
+
+        if (test_failed) {
+            std::cout
+                << "  CPU hit: " << cpu_hit
+                << "\n  GPU hit: " << gpu.hit
+                << "\n  GPU primitive: " << gpu.primitive_index
+                << "\n  CPU t: "
+                << (cpu_hit ? cpu_record.t : -1.0)
+                << "\n  GPU t: " << gpu.t
+                << "\n  Stack overflow: " << gpu.stack_overflow
+                << '\n';
+        }
+    }
+
+    // --------------------------------------------------
+    // 9. Print test summary.
+    // --------------------------------------------------
+
+    const int total_mismatches =
+        hit_mismatches +
+        primitive_mismatches +
+        distance_mismatches +
+        position_mismatches +
+        normal_mismatches +
+        stack_overflows;
+
+    std::cout
+        << "\nHit/miss mismatches: " << hit_mismatches
+        << "\nPrimitive mismatches: " << primitive_mismatches
+        << "\nDistance mismatches: " << distance_mismatches
+        << "\nPosition mismatches: " << position_mismatches
+        << "\nNormal mismatches: " << normal_mismatches
+        << "\nBVH stack overflows: " << stack_overflows
+        << "\nTotal mismatches: "
+        << total_mismatches << " / " << test_count
+        << '\n';
+
+    // --------------------------------------------------
+    // 10. Release GPU resources.
+    // --------------------------------------------------
+
+    check_cuda(
+        cudaFree(device_tests),
+        "Freeing Torus BVH test inputs"
+    );
+
+    check_cuda(
+        cudaFree(device_results),
+        "Freeing Torus BVH test results"
+    );
+
+    free_gpu_scene(device_scene);
+
+    if (total_mismatches != 0) {
+        throw std::runtime_error(
+            "CPU/GPU Torus BVH intersection tests failed."
+        );
+    }
+}
+
 void run_gpu_quadric_shape_tests(
     const std::string& shape_name,
     const shared_ptr<Quadric>& shape,
@@ -2630,6 +3885,13 @@ int main() {
             yellow
         ));
 
+        world.add(make_shared<Torus>(
+            Point3(180, 100, 300),
+            40.0,
+            10.0,
+            blue
+        ));
+
         world.add(make_shared<Quad>(
             Point3(555, 0, 0),
             Vec3(0, 555, 0),
@@ -2716,7 +3978,7 @@ int main() {
         GPUScene host_scene =
             build_gpu_scene_from_list(world);
 
-        if (host_scene.primitives.size() != 12) {
+        if (host_scene.primitives.size() != 13) {
             throw std::runtime_error(
                 "Expected exactly nine GPU primitives: "
                 "one Cone, six Quads, and two Spheres."
@@ -2743,21 +4005,32 @@ int main() {
                 << root.max_y << ", "
                 << root.max_z << '\n';
 
-        std::cout << "\nGPU PRIMITIVE BOUNDS:\n";
+        std::cout << "\nGPU PRIMITIVE DATA:\n";
 
         for (size_t i = 0; i < host_scene.primitives.size(); i++) {
             const GPUPrimitive& p = host_scene.primitives[i];
 
-            std::cout << "Primitive " << i << ": "
-                    << "min=("
+            std::cout << "Primitive " << i
+                    << ": type=" << static_cast<int>(p.type)
+                    << ", bounds min=("
                     << p.min_x << ", "
                     << p.min_y << ", "
                     << p.min_z << "), max=("
                     << p.max_x << ", "
                     << p.max_y << ", "
-                    << p.max_z << ")\n";
-        }
+                    << p.max_z << ")"
+                    << ", parameters=[";
 
+            for (int j = 0; j < 5; j++) {
+                std::cout << p.parameters[j];
+
+                if (j < 4) {
+                    std::cout << ", ";
+                }
+            }
+
+            std::cout << "]\n";
+        }
         std::cout << "\nGPU BVH NODES:\n";
 
         for (size_t i = 0; i < host_scene.bvh_nodes.size(); i++) {
@@ -2793,6 +4066,13 @@ int main() {
         std::cout << "\nTesting CPU/GPU Cone BVH intersections...\n";
 
         run_gpu_cone_bvh_intersection_tests();
+
+        std::cout << "\nTesting CPU/GPU Torus BVH intersections...\n";
+
+        run_gpu_torus_bvh_intersection_tests();
+
+        std::cout << "\nTesting all remaining quartic BVH intersections...\n";
+        run_gpu_quartic_bvh_intersection_tests();
 
         std::cout << "\nTesting CPU/GPU Cylinder, Hyperboloid, "
                 << "and Hyperbolic Paraboloid intersections...\n";

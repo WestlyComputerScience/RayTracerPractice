@@ -250,7 +250,7 @@ class Quartic : public Hittable {
         virtual Vec3 compute_normal(const Point3& p) const = 0;
 
         virtual real evaluate_implicit(const Point3& p) const = 0;
-    private:
+    public:
         bool hit(const Ray& r, Interval ray_t, HitRecord& rec) const override {
             real a, b, c, d, e;
             if (!solve_coefficients(r, a, b, c, d, e)) return false;
@@ -280,6 +280,10 @@ class Quartic : public Hittable {
         }
 
         Aabb bounding_box() const override { return bbox; }
+
+        const shared_ptr<Material>& get_material() const {
+            return mat;
+        }
 };
 
 class Torus : public Quartic {
