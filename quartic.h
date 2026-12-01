@@ -799,8 +799,47 @@ class RomanSurface : public Quartic {
         real scale;
         real shape_mu;
 
-        int solve_quartic(real a, real b, real c, real d, real e, std::vector<real>& roots) const override {
-            return solve_polynomial_degree_4(a, b, c, d, e, roots);
+        int solve_quartic(
+            real a,
+            real b,
+            real c,
+            real d,
+            real e,
+            std::vector<real>& roots
+        ) const override {
+            if (std::abs(a) > real(1e-12)) {
+                const real B = b / a;
+                const real C = c / a;
+                const real D = d / a;
+                const real E = e / a;
+
+                const real h = B * real(0.25);
+
+                const real expected_C = real(6.0) * h * h;
+                const real expected_D = real(4.0) * h * h * h;
+                const real expected_E = h * h * h * h;
+
+                const real tolerance = real(1e-10);
+
+                const bool perfect_fourth_power =
+                    std::abs(C - expected_C) <=
+                        tolerance * std::max(real(1.0), std::abs(C)) &&
+
+                    std::abs(D - expected_D) <=
+                        tolerance * std::max(real(1.0), std::abs(D)) &&
+
+                    std::abs(E - expected_E) <=
+                        tolerance * std::max(real(1.0), std::abs(E));
+
+                if (perfect_fourth_power) {
+                    roots.push_back(-h);
+                    return 1;
+                }
+            }
+
+            return solve_polynomial_degree_4(
+                a, b, c, d, e, roots
+            );
         }
 
         bool solve_coefficients(const Ray& r, real& a, real& b, real& c, real& d, real& e) const override {

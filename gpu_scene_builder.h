@@ -14,6 +14,7 @@
 #include "gpu_bvh_builder.h"
 #include "quadrics.h"
 #include "quartic.h"
+#include "triangle.h"
 
 inline Color get_solid_texture_color(
     const shared_ptr<Texture>& texture
@@ -242,6 +243,49 @@ inline GPUPrimitive convert_quad_to_gpu(
     // Plane constant and area
     primitive.parameters[12] = static_cast<float>(quad.get_D());
     primitive.parameters[13] = static_cast<float>(quad.get_area());
+
+    primitive.material_index = material_index;
+
+    return primitive;
+}
+
+// Converts a CPU Triangle into GPU-compatible primitive data.
+inline GPUPrimitive convert_triangle_to_gpu(
+    const Triangle& triangle,
+    int material_index
+) {
+    GPUPrimitive primitive{};
+
+    primitive.type = GPUPrimitiveType::Triangle;
+
+    const Point3& v1 = triangle.get_v1();
+    const Point3& v2 = triangle.get_v2();
+    const Point3& v3 = triangle.get_v3();
+
+    Aabb bbox = triangle.bounding_box();
+
+    primitive.min_x = static_cast<float>(bbox.x.min);
+    primitive.min_y = static_cast<float>(bbox.y.min);
+    primitive.min_z = static_cast<float>(bbox.z.min);
+
+    primitive.max_x = static_cast<float>(bbox.x.max);
+    primitive.max_y = static_cast<float>(bbox.y.max);
+    primitive.max_z = static_cast<float>(bbox.z.max);
+
+    // Vertex 1.
+    primitive.parameters[0] = static_cast<float>(v1.x());
+    primitive.parameters[1] = static_cast<float>(v1.y());
+    primitive.parameters[2] = static_cast<float>(v1.z());
+
+    // Vertex 2.
+    primitive.parameters[3] = static_cast<float>(v2.x());
+    primitive.parameters[4] = static_cast<float>(v2.y());
+    primitive.parameters[5] = static_cast<float>(v2.z());
+
+    // Vertex 3.
+    primitive.parameters[6] = static_cast<float>(v3.x());
+    primitive.parameters[7] = static_cast<float>(v3.y());
+    primitive.parameters[8] = static_cast<float>(v3.z());
 
     primitive.material_index = material_index;
 
@@ -862,6 +906,21 @@ inline GPUPrimitive add_quad_to_gpu_scene(
     );
 }
 
+inline GPUPrimitive add_triangle_to_gpu_scene(
+    GPUScene& scene,
+    const Triangle& triangle
+) {
+    int material_index = add_material_to_gpu_scene(
+        scene,
+        triangle.get_material()
+    );
+
+    return convert_triangle_to_gpu(
+        triangle,
+        material_index
+    );
+}
+
 inline GPUScene build_gpu_scene_from_list(
     const HittableList& world
 ) {
@@ -875,6 +934,14 @@ inline GPUScene build_gpu_scene_from_list(
             primitive = add_quad_to_gpu_scene(
                 scene,
                 *quad
+            );
+
+        } else if (auto triangle =
+            std::dynamic_pointer_cast<Triangle>(object)) {
+
+            primitive = add_triangle_to_gpu_scene(
+                scene,
+                *triangle
             );
 
         } else if (auto sphere =

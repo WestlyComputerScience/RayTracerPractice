@@ -585,6 +585,87 @@ void run_gpu_quartic_shape_bvh_tests(
                 cpu_roots
             );
 
+            if (i == 1) {
+                double a = cpu_coefficients[0];
+                double b = cpu_coefficients[1];
+                double c = cpu_coefficients[2];
+                double d = cpu_coefficients[3];
+                double e = cpu_coefficients[4];
+
+                b /= a;
+                c /= a;
+                d /= a;
+                e /= a;
+
+                const double b2 = b * b;
+
+                const double p = c - 0.375 * b2;
+                const double q = d - 0.5 * b * c + 0.125 * b2 * b;
+                const double r =
+                    e - 0.25 * b * d
+                    + 0.0625 * b2 * c
+                    - 0.01171875 * b2 * b2;
+
+                const double rc_b = 2.0 * p;
+                const double rc_c = p * p - 4.0 * r;
+                const double rc_d = -q * q;
+
+                const double pb = rc_c - rc_b * rc_b / 3.0;
+
+                const double qb = (
+                    2.0 * rc_b * rc_b * rc_b
+                    - 9.0 * rc_b * rc_c
+                    + 27.0 * rc_d
+                ) / 27.0;
+
+                double discriminant =
+                    qb * qb / 4.0 + pb * pb * pb / 27.0;
+
+                if (discriminant < 0.0 && discriminant > -1e-12) {
+                    discriminant = 0.0;
+                }
+
+                double z;
+
+                if (discriminant >= 0.0) {
+                    const double sd = std::sqrt(discriminant);
+                    z = std::cbrt(-qb / 2.0 + sd)
+                    + std::cbrt(-qb / 2.0 - sd)
+                    - rc_b / 3.0;
+                }
+                else {
+                    const double safe_pb = std::min(0.0, pb);
+                    const double sqrt_term = std::sqrt(-safe_pb / 3.0);
+                    const double denom = 2.0 * sqrt_term * sqrt_term * sqrt_term;
+                    const double ratio =
+                        std::abs(denom) < 1e-12 ? 0.0 : -qb / denom;
+                    const double phi = std::acos(std::clamp(ratio, -1.0, 1.0));
+
+                    z = 2.0 * sqrt_term * std::cos(phi / 3.0) - rc_b / 3.0;
+                }
+
+                std::cout << std::setprecision(17)
+                        << "\nCPU RAY 1 FERRARI:"
+                        << "\np=" << p
+                        << " q=" << q
+                        << " r=" << r
+                        << "\npb=" << pb
+                        << " qb=" << qb
+                        << "\ndiscriminant=" << discriminant
+                        << " z=" << z
+                        << '\n';
+
+                if (z > 0.0) {
+                    const double m = std::sqrt(z);
+                    const double A = (p + z - q / m) / 2.0;
+                    const double B = (p + z + q / m) / 2.0;
+
+                    std::cout << "CPU d1=" << m * m - 4.0 * A
+                            << " d2=" << m * m - 4.0 * B
+                            << '\n';
+                }
+            }
+
             const GPUQuarticDiagnosticResult& gpu = gpu_diagnostics[i];
             std::cout
                 << "  Ray " << i
@@ -848,19 +929,32 @@ void run_gpu_quartic_bvh_intersection_tests() {
         scale * 4.0
     );
 
-    // std::cout << "\nTesting CPU/GPU RomanSurface BVH intersections...\n";
+    std::cout << "\nTesting CPU/GPU RomanSurface BVH intersections...\n";
 
-    // run_gpu_quartic_shape_bvh_tests(
-    //     "RomanSurface",
-    //     make_shared<RomanSurface>(
-    //         center,
-    //         scale,
-    //         material,
-    //         1.0
-    //     ),
-    //     center,
-    //     scale * 4.0
-    // );
+    run_gpu_quartic_shape_bvh_tests(
+        "RomanSurface",
+        make_shared<RomanSurface>(
+            center,
+            scale,
+            material,
+            1.0
+        ),
+        center,
+        scale * 4.0
+    );
+
+    std::cout << "\nTesting CPU/GPU BohemianDome BVH intersections...\n";
+
+    run_gpu_quartic_shape_bvh_tests(
+        "BohemianDome",
+        make_shared<BohemianDome>(
+            center,
+            scale,
+            material
+        ),
+        center,
+        scale * 4.0
+    );
 
     std::cout << "\nTesting CPU/GPU GoursatSurface BVH intersections...\n";
 
@@ -4342,3 +4436,5 @@ int main() {
         return 1;
     }
 }
+
+#include "triangle_mesh.cpp"

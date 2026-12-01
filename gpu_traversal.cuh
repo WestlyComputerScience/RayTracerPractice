@@ -239,6 +239,224 @@ __device__ bool gpu_sphere_hit(
     return true;
 }
 
+// Intersects a ray with a triangle using the PBRT-style
+// shear transformation used by the CPU Triangle implementation.
+__device__ bool gpu_triangle_hit(
+    const GPUPrimitive& primitive,
+    const GPURay& ray,
+    float ray_t_min,
+    float ray_t_max,
+    float& hit_t,
+    float& hit_x,
+    float& hit_y,
+    float& hit_z,
+    float& normal_x,
+    float& normal_y,
+    float& normal_z
+) {
+    // Load the triangle vertices.
+    const float v1_x = primitive.parameters[0];
+    const float v1_y = primitive.parameters[1];
+    const float v1_z = primitive.parameters[2];
+
+    const float v2_x = primitive.parameters[3];
+    const float v2_y = primitive.parameters[4];
+    const float v2_z = primitive.parameters[5];
+
+    const float v3_x = primitive.parameters[6];
+    const float v3_y = primitive.parameters[7];
+    const float v3_z = primitive.parameters[8];
+
+    // Calculate the outward normal.
+    const float e1_x = v2_x - v1_x;
+    const float e1_y = v2_y - v1_y;
+    const float e1_z = v2_z - v1_z;
+
+    const float e2_x = v3_x - v1_x;
+    const float e2_y = v3_y - v1_y;
+    const float e2_z = v3_z - v1_z;
+
+    float nx = e1_y * e2_z - e1_z * e2_y;
+    float ny = e1_z * e2_x - e1_x * e2_z;
+    float nz = e1_x * e2_y - e1_y * e2_x;
+
+    const float normal_length_squared =
+        nx * nx + ny * ny + nz * nz;
+
+    // Reject degenerate triangles.
+    if (normal_length_squared == 0.0f) {
+        return false;
+    }
+
+    // Translate vertices relative to the ray origin.
+    float p1_x = v1_x - ray.origin_x;
+    float p1_y = v1_y - ray.origin_y;
+    float p1_z = v1_z - ray.origin_z;
+
+    float p2_x = v2_x - ray.origin_x;
+    float p2_y = v2_y - ray.origin_y;
+    float p2_z = v2_z - ray.origin_z;
+
+    float p3_x = v3_x - ray.origin_x;
+    float p3_y = v3_y - ray.origin_y;
+    float p3_z = v3_z - ray.origin_z;
+
+    // Select the dominant ray direction axis.
+    const float abs_dx = fabsf(ray.direction_x);
+    const float abs_dy = fabsf(ray.direction_y);
+    const float abs_dz = fabsf(ray.direction_z);
+
+    int kz = 0;
+
+    if (abs_dy > abs_dx) {
+        kz = 1;
+    }
+
+    if (
+        (kz == 0 && abs_dz > abs_dx) ||
+        (kz == 1 && abs_dz > abs_dy)
+    ) {
+        kz = 2;
+    }
+
+    const int kx = (kz + 1) % 3;
+    const int ky = (kx + 1) % 3;
+
+    float d[3] = {
+        ray.direction_x,
+        ray.direction_y,
+        ray.direction_z
+    };
+
+    float p1[3] = {p1_x, p1_y, p1_z};
+    float p2[3] = {p2_x, p2_y, p2_z};
+    float p3[3] = {p3_x, p3_y, p3_z};
+
+    // Reject a zero-length ray direction.
+    if (d[kz] == 0.0f) {
+        return false;
+    }
+
+    // Permute coordinates.
+    const float d_kz = d[kz];
+
+    // Apply the shear transformation.
+    const float sx = -d[kx] / d_kz;
+    const float sy = -d[ky] / d_kz;
+    const float sz = 1.0f / d_kz;
+
+    p1[kx] += sx * p1[kz];
+    p1[ky] += sy * p1[kz];
+
+    p2[kx] += sx * p2[kz];
+    p2[ky] += sy * p2[kz];
+
+    p3[kx] += sx * p3[kz];
+    p3[ky] += sy * p3[kz];
+
+    // Calculate the edge functions.
+    const float e0 =
+        p2[kx] * p3[ky] -
+        p2[ky] * p3[kx];
+
+    const float e1 =
+        p3[kx] * p1[ky] -
+        p3[ky] * p1[kx];
+
+    const float e2 =
+        p1[kx] * p2[ky] -
+        p1[ky] * p2[kx];
+
+    // Reject if edge functions have mixed signs.
+    if (
+        (e0 < 0.0f || e1 < 0.0f || e2 < 0.0f) &&
+        (e0 > 0.0f || e1 > 0.0f || e2 > 0.0f)
+    ) {
+        return false;
+    }
+
+    const float determinant = e0 + e1 + e2;
+
+    if (determinant == 0.0f) {
+        return false;
+    }
+
+    // Scale the vertex depths.
+    p1[kz] *= sz;
+    p2[kz] *= sz;
+    p3[kz] *= sz;
+
+    const float t_scaled =
+        e0 * p1[kz] +
+        e1 * p2[kz] +
+        e2 * p3[kz];
+
+    // Match CPU Interval::surrounds(): exclude endpoints.
+    if (determinant < 0.0f) {
+        if (
+            t_scaled >= ray_t_min * determinant ||
+            t_scaled <= ray_t_max * determinant
+        ) {
+            return false;
+        }
+    }
+    else {
+        if (
+            t_scaled <= ray_t_min * determinant ||
+            t_scaled >= ray_t_max * determinant
+        ) {
+            return false;
+        }
+    }
+
+    // Calculate the intersection distance.
+    const float inverse_determinant = 1.0f / determinant;
+
+    const float t = t_scaled * inverse_determinant;
+
+    // Calculate the intersection position.
+    const float px =
+        ray.origin_x + t * ray.direction_x;
+
+    const float py =
+        ray.origin_y + t * ray.direction_y;
+
+    const float pz =
+        ray.origin_z + t * ray.direction_z;
+
+    // Normalize the outward normal.
+    const float inverse_normal_length =
+        rsqrtf(normal_length_squared);
+
+    nx *= inverse_normal_length;
+    ny *= inverse_normal_length;
+    nz *= inverse_normal_length;
+
+    // Match HitRecord::set_face_normal().
+    const float direction_dot_normal =
+        ray.direction_x * nx +
+        ray.direction_y * ny +
+        ray.direction_z * nz;
+
+    if (direction_dot_normal >= 0.0f) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+    }
+
+    hit_t = t;
+
+    hit_x = px;
+    hit_y = py;
+    hit_z = pz;
+
+    normal_x = nx;
+    normal_y = ny;
+    normal_z = nz;
+
+    return true;
+}
+
 // Tests a candidate Cone intersection root, including clipping
 // and the oriented surface normal.
 __device__ bool gpu_cone_test_root(
@@ -927,6 +1145,12 @@ __device__ int gpu_solve_polynomial_degree_4(
     double e,
     GPUQuarticRoots& roots
 ) {
+    const double original_a = a;
+    const double original_b = b;
+    const double original_c = c;
+    const double original_d = d;
+    const double original_e = e;
+
     // Match CPU degree reduction.
     if (fabs(a) < 1e-12) {
         if (fabs(b) < 1e-12) {
@@ -1088,6 +1312,26 @@ __device__ int gpu_solve_polynomial_degree_4(
 
     const double d2 =
         m * m - 4.0 * factor_b;
+
+    if (
+        fabs(original_a - 9.7656243314738073e-08) < 1e-14 &&
+        fabs(original_b - (-6.2499996775103523e-05)) < 1e-10 &&
+        fabs(original_c - 0.014999999478905929) < 1e-8 &&
+        fabs(original_d - (-1.599999971390615)) < 1e-6 &&
+        fabs(original_e - 63.999999934583926) < 1e-4
+    ) {
+        printf(
+            "\nGPU ROMAN FERRARI:"
+            "\np=%.17e q=%.17e r=%.17e"
+            "\npb=%.17e qb=%.17e"
+            "\ndiscriminant=%.17e z=%.17e"
+            "\nd1=%.17e d2=%.17e\n",
+            p, q, r,
+            pb, qb,
+            discriminant, z,
+            d1, d2
+        );
+    }
 
     if (
         fabs(a - 3.672172052369e12) < 1e9
@@ -2006,12 +2250,47 @@ __device__ bool gpu_roman_surface_hit(
     const double d = c1 - shape_mu * l1;
     const double e = c0 - shape_mu * l0;
 
+    // Detect a quartic that is numerically a perfect fourth power.
     GPUQuarticRoots roots{};
 
-    const int root_count =
+    if (fabs(a) > 1e-12) {
+        const double B = b / a;
+        const double C = c / a;
+        const double D = d / a;
+        const double E = e / a;
+
+        const double h = B * 0.25;
+
+        const double expected_C = 6.0 * h * h;
+        const double expected_D = 4.0 * h * h * h;
+        const double expected_E = h * h * h * h;
+
+        const double tolerance = 1e-10;
+
+        const bool perfect_fourth_power =
+            fabs(C - expected_C) <=
+                tolerance * fmax(1.0, fabs(C)) &&
+
+            fabs(D - expected_D) <=
+                tolerance * fmax(1.0, fabs(D)) &&
+
+            fabs(E - expected_E) <=
+                tolerance * fmax(1.0, fabs(E));
+
+        if (perfect_fourth_power) {
+            gpu_quartic_push_root(roots, -h);
+        }
+    }
+
+    // Fall back to the general quartic solver when this is not
+    // a numerically perfect fourth power.
+    if (roots.count == 0) {
         gpu_solve_polynomial_degree_4(
             a, b, c, d, e, roots
         );
+    }
+
+    const int root_count = roots.count;
 
     for (int i = 0; i < root_count; ++i) {
         for (int j = i + 1; j < root_count; ++j) {
@@ -2073,7 +2352,7 @@ __device__ bool gpu_roman_surface_hit(
             nz *= inv_length;
         }
 
-        if (dx * nx + dy * ny + dz * nz > 0.0) {
+        if (dx * nx + dy * ny + dz * nz >= 0.0) {
             nx = -nx;
             ny = -ny;
             nz = -nz;
@@ -2525,6 +2804,21 @@ __device__ GPUTraversalResult gpu_bvh_hit(
                         hit_normal_y = primitive.parameters[10];
                         hit_normal_z = primitive.parameters[11];
                     }
+                }
+                else if (primitive.type == GPUPrimitiveType::Triangle) {
+                    primitive_hit = gpu_triangle_hit(
+                        primitive,
+                        ray,
+                        ray_t_min,
+                        result.t,
+                        hit_t,
+                        hit_x,
+                        hit_y,
+                        hit_z,
+                        hit_normal_x,
+                        hit_normal_y,
+                        hit_normal_z
+                    );
                 }
                 else if (primitive.type == GPUPrimitiveType::Sphere) {
                     primitive_hit = gpu_sphere_hit(
