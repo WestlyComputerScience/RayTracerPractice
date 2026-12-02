@@ -28,6 +28,18 @@ class ConstantMedium : public Hittable {
         ConstantMedium(shared_ptr<Hittable> boundary, real density, const Color& albedo) : boundary(boundary), 
             neg_inv_density(-1 / density), phase_function(make_shared<Isotropic>(albedo)) {}
 
+        const shared_ptr<Hittable>& get_boundary() const {
+            return boundary;
+        }
+
+        real get_density() const {
+            return -1.0 / neg_inv_density;
+        }
+
+        const shared_ptr<Material>& get_phase_function() const {
+            return phase_function;
+        }
+
         /**
         * Determines if a ray scatters against volume particles inside the boundary.
         */

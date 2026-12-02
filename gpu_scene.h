@@ -46,6 +46,30 @@ struct GPUPrimitive {
     // The meaning of these parameters depends on the primitive type.
     float parameters[16];
 
+    // Rigid local-to-world transform for primitives under Translate/RotateY.
+    int has_transform;
+    float transform_cos_theta;
+    float transform_sin_theta;
+    float transform_offset_x;
+    float transform_offset_y;
+    float transform_offset_z;
+
+    int material_index;
+};
+
+struct GPUMedium {
+    float center_x;
+    float center_y;
+    float center_z;
+    float radius;
+
+    // boundary_count == 0 means an analytic sphere boundary.
+    // Otherwise, this medium references a range of Quad faces.
+    int boundary_start;
+    int boundary_count;
+
+    float neg_inv_density;
+
     int material_index;
 };
 
@@ -85,6 +109,8 @@ struct GPUMaterial {
 struct GPUScene {
     std::vector<GPUBvhNode> bvh_nodes;
     std::vector<GPUPrimitive> primitives;
+    std::vector<GPUMedium> media;
+    std::vector<GPUPrimitive> medium_boundary_primitives;
     std::vector<GPUMaterial> materials;
     std::vector<int> light_indices;
 };

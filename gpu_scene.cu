@@ -52,8 +52,10 @@ GPUDeviceScene upload_gpu_scene(const GPUScene& scene) {
 
     device_scene.bvh_node_count = scene.bvh_nodes.size();
     device_scene.primitive_count = scene.primitives.size();
+    device_scene.medium_count = scene.media.size();
     device_scene.material_count = scene.materials.size();
     device_scene.light_count = scene.light_indices.size();
+    device_scene.medium_boundary_primitive_count = scene.medium_boundary_primitives.size();
 
     try {
         upload_array(
@@ -64,6 +66,16 @@ GPUDeviceScene upload_gpu_scene(const GPUScene& scene) {
         upload_array(
             device_scene.primitives,
             scene.primitives
+        );
+
+        upload_array(
+            device_scene.media,
+            scene.media
+        );
+
+        upload_array(
+            device_scene.medium_boundary_primitives,
+            scene.medium_boundary_primitives
         );
 
         upload_array(
@@ -95,6 +107,11 @@ void free_gpu_scene(GPUDeviceScene& scene) {
         scene.primitives = nullptr;
     }
 
+    if (scene.media != nullptr) {
+        cudaFree(scene.media);
+        scene.media = nullptr;
+    }
+
     if (scene.materials != nullptr) {
         cudaFree(scene.materials);
         scene.materials = nullptr;
@@ -105,8 +122,15 @@ void free_gpu_scene(GPUDeviceScene& scene) {
         scene.light_indices = nullptr;
     }
 
+    if (scene.medium_boundary_primitives != nullptr) {
+        cudaFree(scene.medium_boundary_primitives);
+        scene.medium_boundary_primitives = nullptr;
+    }
+
     scene.bvh_node_count = 0;
     scene.primitive_count = 0;
+    scene.medium_count = 0;
     scene.material_count = 0;
     scene.light_count = 0;
+    scene.medium_boundary_primitive_count = 0;
 }

@@ -17,36 +17,396 @@ struct GPUColor {
     float b;
 };
 
+struct GPUSceneHit {
+    GPUTraversalResult hit;
+    int material_index;
+    int is_medium;
+};
 
+// Finds the nearest surface or constant-medium scattering event.
+__device__ inline GPUSceneHit gpu_scene_hit(
+    const GPUBvhNode* nodes,
+    const GPUPrimitive* primitives,
+    const GPUMedium* media,
+    const GPUPrimitive* medium_boundary_primitives,
+    int node_count,
+    int primitive_count,
+    int medium_count,
+    int medium_boundary_primitive_count,
+    const GPURay& ray,
+    float ray_t_min,
+    float ray_t_max,
+    unsigned int& seed
+) {
+    GPUSceneHit result{};
+
+    result.hit = gpu_bvh_hit(
+        nodes,
+        primitives,
+        node_count,
+        primitive_count,
+        ray,
+        ray_t_min,
+        ray_t_max
+    );
+
+    result.material_index = -1;
+    result.is_medium = 0;
+
+    if (result.hit.stack_overflow) {
+        return result;
+    }
+
+    float closest_t = result.hit.hit
+        ? result.hit.t
+        : ray_t_max;
+
+    if (result.hit.hit) {
+        if (
+            result.hit.primitive_index < 0 ||
+            result.hit.primitive_index >= primitive_count
+        ) {
+            return result;
+        }
+
+        result.material_index =
+            primitives[result.hit.primitive_index].material_index;
+    }
+
+    const float dx = ray.direction_x;
+    const float dy = ray.direction_y;
+    const float dz = ray.direction_z;
+
+    const float ray_length_squared =
+        dx * dx + dy * dy + dz * dz;
+
+    if (ray_length_squared <= 1e-20f) {
+        return result;
+    }
+
+    const float ray_length = sqrtf(ray_length_squared);
+
+    for (int medium_index = 0;
+         medium_index < medium_count;
+         medium_index++) {
+
+        const GPUMedium& medium = media[medium_index];
+
+        float sampled_distance = 0.0f;
+        float available_distance = 0.0f;
+        float medium_t = -1.0f;
+
+        // --------------------------------------------------
+        // Analytic sphere boundary.
+        // --------------------------------------------------
+        if (medium.boundary_count == 0) {
+            const float oc_x =
+                ray.origin_x - medium.center_x;
+
+            const float oc_y =
+                ray.origin_y - medium.center_y;
+
+            const float oc_z =
+                ray.origin_z - medium.center_z;
+
+            const float half_b =
+                oc_x * dx +
+                oc_y * dy +
+                oc_z * dz;
+
+            const float c =
+                oc_x * oc_x +
+                oc_y * oc_y +
+                oc_z * oc_z -
+                medium.radius * medium.radius;
+
+            const float discriminant =
+                half_b * half_b -
+                ray_length_squared * c;
+
+            if (discriminant < 0.0f) {
+                continue;
+            }
+
+            const float root = sqrtf(discriminant);
+
+            float entry_t =
+                (-half_b - root) / ray_length_squared;
+
+            float exit_t =
+                (-half_b + root) / ray_length_squared;
+
+            if (exit_t <= entry_t + 0.0001f) {
+                continue;
+            }
+
+            if (entry_t < ray_t_min) {
+                entry_t = ray_t_min;
+            }
+
+            if (entry_t < 0.0f) {
+                entry_t = 0.0f;
+            }
+
+            if (exit_t > closest_t) {
+                exit_t = closest_t;
+            }
+
+            if (entry_t >= exit_t) {
+                continue;
+            }
+
+            available_distance =
+                (exit_t - entry_t) * ray_length;
+
+            float random_value = gpu_random_float(seed);
+
+            if (random_value <= 0.0f) {
+                random_value = 1e-7f;
+            }
+
+            sampled_distance =
+                medium.neg_inv_density * logf(random_value);
+
+            if (sampled_distance > available_distance) {
+                continue;
+            }
+
+            medium_t =
+                entry_t + sampled_distance / ray_length;
+        }
+
+        // --------------------------------------------------
+        // Composite Quad boundary.
+        // --------------------------------------------------
+        else {
+            if (
+                medium.boundary_start < 0 ||
+                medium.boundary_count != 6 ||
+                medium.boundary_start + medium.boundary_count >
+                    medium_boundary_primitive_count
+            ) {
+                continue;
+            }
+
+            float crossings[6];
+            int crossing_count = 0;
+
+            for (int face_index = 0;
+                 face_index < medium.boundary_count;
+                 face_index++) {
+
+                const GPUPrimitive& face =
+                    medium_boundary_primitives[
+                        medium.boundary_start + face_index
+                    ];
+
+                float hit_t;
+                float hit_x;
+                float hit_y;
+                float hit_z;
+
+                if (gpu_quad_hit(
+                    face,
+                    ray,
+                    -1.0e30f,
+                    1.0e30f,
+                    hit_t,
+                    hit_x,
+                    hit_y,
+                    hit_z
+                )) {
+                    if (crossing_count < 6) {
+                        crossings[crossing_count++] = hit_t;
+                    }
+                }
+            }
+
+            if (crossing_count < 2) {
+                continue;
+            }
+
+            // Sort the face crossings.
+            for (int i = 1; i < crossing_count; i++) {
+                const float value = crossings[i];
+
+                int j = i - 1;
+
+                while (j >= 0 && crossings[j] > value) {
+                    crossings[j + 1] = crossings[j];
+                    j--;
+                }
+
+                crossings[j + 1] = value;
+            }
+
+            // Remove duplicate crossings at shared edges/corners.
+            int unique_count = 0;
+
+            for (int i = 0; i < crossing_count; i++) {
+                const float value = crossings[i];
+
+                if (unique_count == 0) {
+                    crossings[unique_count++] = value;
+                    continue;
+                }
+
+                const float previous =
+                    crossings[unique_count - 1];
+
+                const float tolerance =
+                    1e-5f * fmaxf(
+                        1.0f,
+                        fmaxf(fabsf(value), fabsf(previous))
+                    );
+
+                if (fabsf(value - previous) > tolerance) {
+                    crossings[unique_count++] = value;
+                }
+            }
+
+            // Each consecutive pair describes an interior interval
+            // for this convex six-face box.
+            float interval_start[3];
+            float interval_end[3];
+            int interval_count = 0;
+
+            for (int i = 0; i + 1 < unique_count; i += 2) {
+                float entry_t = crossings[i];
+                float exit_t = crossings[i + 1];
+
+                if (exit_t <= entry_t) {
+                    continue;
+                }
+
+                if (entry_t < ray_t_min) {
+                    entry_t = ray_t_min;
+                }
+
+                if (entry_t < 0.0f) {
+                    entry_t = 0.0f;
+                }
+
+                if (exit_t > closest_t) {
+                    exit_t = closest_t;
+                }
+
+                if (entry_t >= exit_t) {
+                    continue;
+                }
+
+                if (interval_count < 3) {
+                    interval_start[interval_count] = entry_t;
+                    interval_end[interval_count] = exit_t;
+                    interval_count++;
+
+                    available_distance +=
+                        (exit_t - entry_t) * ray_length;
+                }
+            }
+
+            if (available_distance <= 0.0f) {
+                continue;
+            }
+
+            float random_value = gpu_random_float(seed);
+
+            if (random_value <= 0.0f) {
+                random_value = 1e-7f;
+            }
+
+            sampled_distance =
+                medium.neg_inv_density * logf(random_value);
+
+            if (sampled_distance > available_distance) {
+                continue;
+            }
+
+            // Convert the sampled physical distance into a ray t.
+            float remaining_distance = sampled_distance;
+
+            for (int i = 0; i < interval_count; i++) {
+                const float interval_distance =
+                    (interval_end[i] - interval_start[i]) *
+                    ray_length;
+
+                if (remaining_distance <= interval_distance) {
+                    medium_t =
+                        interval_start[i] +
+                        remaining_distance / ray_length;
+
+                    break;
+                }
+
+                remaining_distance -= interval_distance;
+            }
+
+            if (medium_t < 0.0f) {
+                continue;
+            }
+        }
+
+        if (medium_t >= closest_t) {
+            continue;
+        }
+
+        closest_t = medium_t;
+
+        result.hit.t = medium_t;
+        result.hit.primitive_index = -1;
+        result.hit.hit = 1;
+        result.hit.stack_overflow = 0;
+
+        result.hit.position_x =
+            ray.origin_x + medium_t * dx;
+
+        result.hit.position_y =
+            ray.origin_y + medium_t * dy;
+
+        result.hit.position_z =
+            ray.origin_z + medium_t * dz;
+
+        result.hit.normal_x = 1.0f;
+        result.hit.normal_y = 0.0f;
+        result.hit.normal_z = 0.0f;
+
+        result.material_index = medium.material_index;
+        result.is_medium = 1;
+    }
+
+    return result;
+}
+
+// Traces one path through the scene.
 __device__ inline GPUVec3 gpu_trace_path(
     const GPUCamera& camera,
     GPURay ray,
     int max_depth,
     const GPUBvhNode* nodes,
     const GPUPrimitive* primitives,
+    const GPUMedium* media,
+    const GPUPrimitive* medium_boundary_primitives,
     const GPUMaterial* materials,
     const int* light_indices,
     int node_count,
     int primitive_count,
+    int medium_count,
+    int medium_boundary_primitive_count,
     int material_count,
     int light_count,
     unsigned int& seed
 ) {
-    // Each stack entry represents one recursive CPU ray_color() call
-    // waiting for its child call to return.
     GPUVec3 emission_stack[GPU_MAX_PATH_DEPTH];
     GPUVec3 scattering_factor_stack[GPU_MAX_PATH_DEPTH];
 
     int stack_size = 0;
 
-    // The recursive CPU implementation returns black at depth zero.
     GPUVec3 result{0.0f, 0.0f, 0.0f};
 
     if (max_depth <= 0) {
         return result;
     }
 
-    // Keep stack accesses within the allocated local arrays.
     int depth_limit = max_depth;
 
     if (depth_limit > GPU_MAX_PATH_DEPTH) {
@@ -54,21 +414,27 @@ __device__ inline GPUVec3 gpu_trace_path(
     }
 
     for (int depth = 0; depth < depth_limit; depth++) {
-        GPUTraversalResult hit = gpu_bvh_hit(
+        GPUSceneHit scene_hit = gpu_scene_hit(
             nodes,
             primitives,
+            media,
+            medium_boundary_primitives,
             node_count,
             primitive_count,
+            medium_count,
+            medium_boundary_primitive_count,
             ray,
             0.001f,
-            1.0e30f
+            1.0e30f,
+            seed
         );
+
+        GPUTraversalResult hit = scene_hit.hit;
 
         if (hit.stack_overflow) {
             return GPUVec3{1.0f, 0.0f, 1.0f};
         }
 
-        // A ray that misses returns the background.
         if (!hit.hit) {
             result = GPUVec3{
                 camera.background_r,
@@ -79,17 +445,7 @@ __device__ inline GPUVec3 gpu_trace_path(
             break;
         }
 
-        if (
-            hit.primitive_index < 0 ||
-            hit.primitive_index >= primitive_count
-        ) {
-            return GPUVec3{1.0f, 0.0f, 1.0f};
-        }
-
-        const GPUPrimitive& primitive =
-            primitives[hit.primitive_index];
-
-        int material_index = primitive.material_index;
+        int material_index = scene_hit.material_index;
 
         if (
             material_index < 0 ||
@@ -101,7 +457,6 @@ __device__ inline GPUVec3 gpu_trace_path(
         const GPUMaterial& material =
             materials[material_index];
 
-        // Determine whether the ray hit the front or back face.
         bool front_face = false;
 
         gpu_orient_normal(
@@ -110,7 +465,6 @@ __device__ inline GPUVec3 gpu_trace_path(
             front_face
         );
 
-        // Calculate emission from the current surface.
         GPUVec3 emitted = gpu_material_emitted(
             material,
             front_face
@@ -126,73 +480,27 @@ __device__ inline GPUVec3 gpu_trace_path(
             scatter
         );
 
-        // Metal and dielectric use skip_pdf.
-        // Their CPU implementation directly returns the emission
-        // of the secondary hit, or the background if it misses.
+        // Metal and dielectric rays skip PDF sampling.
+        // Continue tracing them through the same iterative path
+        // so they can encounter surfaces and constant media.
         if (did_scatter && scatter.skip_pdf) {
-            GPUTraversalResult secondary_hit = gpu_bvh_hit(
-                nodes,
-                primitives,
-                node_count,
-                primitive_count,
-                scatter.skip_pdf_ray,
-                0.001f,
-                1.0e30f
-            );
+            emission_stack[stack_size] = emitted;
 
-            if (secondary_hit.stack_overflow) {
-                return GPUVec3{1.0f, 0.0f, 1.0f};
+            scattering_factor_stack[stack_size] =
+                scatter.attenuation;
+
+            stack_size++;
+
+            if (depth == depth_limit - 1) {
+                result = GPUVec3{0.0f, 0.0f, 0.0f};
+                break;
             }
 
-            if (!secondary_hit.hit) {
-                result = GPUVec3{
-                    camera.background_r,
-                    camera.background_g,
-                    camera.background_b
-                };
-            }
-            else {
-                if (
-                    secondary_hit.primitive_index < 0 ||
-                    secondary_hit.primitive_index >= primitive_count
-                ) {
-                    return GPUVec3{1.0f, 0.0f, 1.0f};
-                }
+            ray = scatter.skip_pdf_ray;
 
-                const GPUPrimitive& secondary_primitive =
-                    primitives[secondary_hit.primitive_index];
-
-                int secondary_material_index =
-                    secondary_primitive.material_index;
-
-                if (
-                    secondary_material_index < 0 ||
-                    secondary_material_index >= material_count
-                ) {
-                    return GPUVec3{1.0f, 0.0f, 1.0f};
-                }
-
-                bool secondary_front_face = false;
-
-                gpu_orient_normal(
-                    scatter.skip_pdf_ray,
-                    secondary_hit,
-                    secondary_front_face
-                );
-
-                result = gpu_material_emitted(
-                    materials[secondary_material_index],
-                    secondary_front_face
-                );
-            }
-
-            // Do not include this surface's emission or scattering.
-            // The result will still be propagated through any parent
-            // recursive calls below.
-            break;
+            continue;
         }
 
-        // A material that does not scatter returns its emission.
         if (!did_scatter) {
             result = emitted;
             break;
@@ -225,8 +533,6 @@ __device__ inline GPUVec3 gpu_trace_path(
             direction_z
         );
 
-        // The CPU returns the current surface's emission when
-        // PDF generation cannot produce a valid direction.
         if (!generated) {
             result = emitted;
             break;
@@ -267,7 +573,6 @@ __device__ inline GPUVec3 gpu_trace_path(
         GPUVec3 scattering_factor =
             scattering_value * (1.0f / pdf_value);
 
-        // Save the current recursive call before tracing its child.
         emission_stack[stack_size] = emitted;
 
         scattering_factor_stack[stack_size] =
@@ -275,27 +580,18 @@ __device__ inline GPUVec3 gpu_trace_path(
 
         stack_size++;
 
-        // The CPU's recursive call at depth zero returns black.
-        // Therefore, no more rays need to be traced at this depth.
         if (depth == depth_limit - 1) {
             result = GPUVec3{0.0f, 0.0f, 0.0f};
             break;
         }
 
-        // Continue tracing the child ray.
         ray = gpu_make_ray(
             hit_position,
             scattered_direction
         );
     }
 
-    // Unwind the simulated recursion stack.
-    //
-    // Each parent computes:
-    // emitted + scattering_factor * child_result
-    //
-    // This also correctly propagates the special skip_pdf result
-    // through any parent recursive calls.
+    // Unwind the iterative path stack.
     for (int i = stack_size - 1; i >= 0; i--) {
         result =
             emission_stack[i] +
@@ -305,16 +601,21 @@ __device__ inline GPUVec3 gpu_trace_path(
     return result;
 }
 
-// Full GPU path-tracing renderer.
+// Renders a scene using multiple stratified camera samples per pixel.
+// Supports thin-lens depth of field through aperture sampling.
 // One CUDA thread handles one pixel.
-__global__ void gpu_render_path_tracing(
+__global__ void gpu_render_scene_multisample(
     GPUCamera camera,
     const GPUBvhNode* nodes,
     const GPUPrimitive* primitives,
+    const GPUMedium* media,
+    const GPUPrimitive* medium_boundary_primitives,
     const GPUMaterial* materials,
     const int* light_indices,
     int node_count,
     int primitive_count,
+    int medium_count,
+    int medium_boundary_primitive_count,
     int material_count,
     int light_count,
     GPUColor* pixels
@@ -392,10 +693,14 @@ __global__ void gpu_render_path_tracing(
                 camera.max_ray_bounces,
                 nodes,
                 primitives,
+                media,
+                medium_boundary_primitives,
                 materials,
                 light_indices,
                 node_count,
                 primitive_count,
+                medium_count,
+                medium_boundary_primitive_count,
                 material_count,
                 light_count,
                 seed
@@ -541,163 +846,6 @@ __global__ void gpu_render_scene(
             material.albedo_b
         };
     }
-}
-
-// Renders a scene using multiple stratified camera samples per pixel.
-// Supports thin-lens depth of field through aperture sampling.
-// One CUDA thread handles one pixel.
-__global__ void gpu_render_scene_multisample(
-    GPUCamera camera,
-    const GPUBvhNode* nodes,
-    const GPUPrimitive* primitives,
-    const GPUMaterial* materials,
-    int node_count,
-    int primitive_count,
-    int material_count,
-    GPUColor* pixels
-) {
-    int index = blockIdx.x * blockDim.x + threadIdx.x;
-
-    int pixel_count = camera.image_width * camera.image_height;
-
-    if (index >= pixel_count) {
-        return;
-    }
-
-    if (camera.sqrt_spp <= 0) {
-        pixels[index] = GPUColor{1.0f, 0.0f, 1.0f};
-        return;
-    }
-
-    int i = index % camera.image_width;
-    int j = index / camera.image_width;
-
-    int sample_count = camera.sqrt_spp * camera.sqrt_spp;
-
-    float accumulated_r = 0.0f;
-    float accumulated_g = 0.0f;
-    float accumulated_b = 0.0f;
-
-    for (int s_j = 0; s_j < camera.sqrt_spp; s_j++) {
-        for (int s_i = 0; s_i < camera.sqrt_spp; s_i++) {
-
-            int sample_index =
-                s_j * camera.sqrt_spp + s_i;
-
-            unsigned int seed =
-                static_cast<unsigned int>(
-                    index * sample_count + sample_index + 1
-                );
-
-            // Generate the stratified subpixel offset.
-            float offset_x;
-            float offset_y;
-
-            gpu_sample_square_stratified(
-                camera,
-                s_i,
-                s_j,
-                seed,
-                offset_x,
-                offset_y
-            );
-
-            // Find the sampled position on the camera's image plane.
-            float pixel_x =
-                camera.pixel00_loc.x +
-                (i + offset_x) * camera.pixel_delta_u.x +
-                (j + offset_y) * camera.pixel_delta_v.x;
-
-            float pixel_y =
-                camera.pixel00_loc.y +
-                (i + offset_x) * camera.pixel_delta_u.y +
-                (j + offset_y) * camera.pixel_delta_v.y;
-
-            float pixel_z =
-                camera.pixel00_loc.z +
-                (i + offset_x) * camera.pixel_delta_u.z +
-                (j + offset_y) * camera.pixel_delta_v.z;
-
-            // Sample the camera aperture when defocus is enabled.
-            GPUVec3 ray_origin = camera.center;
-
-            if (camera.defocus_angle > 0.0f) {
-                ray_origin = gpu_defocus_disk_sample(camera, seed);
-            }
-
-            GPURay ray{
-                ray_origin.x,
-                ray_origin.y,
-                ray_origin.z,
-                pixel_x - ray_origin.x,
-                pixel_y - ray_origin.y,
-                pixel_z - ray_origin.z
-            };
-
-            // Trace this camera sample through the GPU BVH.
-            GPUTraversalResult hit = gpu_bvh_hit(
-                nodes,
-                primitives,
-                node_count,
-                primitive_count,
-                ray,
-                0.001f,
-                1.0e30f
-            );
-
-            if (hit.stack_overflow) {
-                pixels[index] = GPUColor{1.0f, 0.0f, 1.0f};
-                return;
-            }
-
-            if (!hit.hit) {
-                accumulated_r += camera.background_r;
-                accumulated_g += camera.background_g;
-                accumulated_b += camera.background_b;
-                continue;
-            }
-
-            if (hit.primitive_index < 0 ||
-                hit.primitive_index >= primitive_count) {
-                pixels[index] = GPUColor{1.0f, 0.0f, 1.0f};
-                return;
-            }
-
-            const GPUPrimitive& primitive =
-                primitives[hit.primitive_index];
-
-            int material_index = primitive.material_index;
-
-            if (material_index < 0 ||
-                material_index >= material_count) {
-                pixels[index] = GPUColor{1.0f, 0.0f, 1.0f};
-                return;
-            }
-
-            const GPUMaterial& material =
-                materials[material_index];
-
-            if (material.type == GPUMaterialType::DiffuseLight) {
-                accumulated_r += material.emission_r;
-                accumulated_g += material.emission_g;
-                accumulated_b += material.emission_b;
-            }
-            else {
-                accumulated_r += material.albedo_r;
-                accumulated_g += material.albedo_g;
-                accumulated_b += material.albedo_b;
-            }
-        }
-    }
-
-    // Average all camera samples for this pixel.
-    float reciprocal_samples = 1.0f / sample_count;
-
-    pixels[index] = GPUColor{
-        accumulated_r * reciprocal_samples,
-        accumulated_g * reciprocal_samples,
-        accumulated_b * reciprocal_samples
-    };
 }
 
 // Renders surface normals as RGB colors.

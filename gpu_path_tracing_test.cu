@@ -42,14 +42,18 @@ void render_scene(
         (pixel_count + threads_per_block - 1) /
         threads_per_block;
 
-    gpu_render_path_tracing<<<blocks, threads_per_block>>>(
+    gpu_render_scene_multisample<<<blocks, threads_per_block>>>(
         camera,
         scene.bvh_nodes,
         scene.primitives,
+        scene.media,
+        scene.medium_boundary_primitives,
         scene.materials,
         scene.light_indices,
         static_cast<int>(scene.bvh_node_count),
         static_cast<int>(scene.primitive_count),
+        static_cast<int>(scene.medium_count),
+        static_cast<int>(scene.medium_boundary_primitive_count),
         static_cast<int>(scene.material_count),
         static_cast<int>(scene.light_count),
         device_pixels
@@ -65,7 +69,6 @@ void render_scene(
         "Executing path-tracing kernel"
     );
 }
-
 int main() {
     GPUDeviceScene lit_device_scene{};
     GPUDeviceScene baseline_device_scene{};

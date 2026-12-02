@@ -77,6 +77,14 @@ class BvhNode : public Hittable {
             }
         }
 
+        const shared_ptr<Hittable>& get_left() const {
+            return left;
+        }
+
+        const shared_ptr<Hittable>& get_right() const {
+            return right;
+        }
+
         /**
         * Evaluates ray-primitive intersection across the BVH tree.
         */

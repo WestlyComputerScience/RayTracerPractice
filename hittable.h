@@ -67,6 +67,14 @@ class Translate : public Hittable {
             bbox = object->bounding_box() + offset;
         }
 
+        const shared_ptr<Hittable>& get_object() const {
+            return object;
+        }
+
+        const Vec3& get_offset() const {
+            return offset;
+        }
+
         /**
         * Calculates if a ray hit the translated object.
         */
@@ -145,6 +153,18 @@ class RotateY : public Hittable {
             }
 
             bbox = Aabb(min, max);
+        }
+
+        const shared_ptr<Hittable>& get_object() const {
+            return object;
+        }
+
+        real get_sin_theta() const {
+            return sin_theta;
+        }
+
+        real get_cos_theta() const {
+            return cos_theta;
         }
 
         /**

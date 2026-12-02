@@ -2776,6 +2776,9 @@ __device__ GPUTraversalResult gpu_bvh_hit(
                 const GPUPrimitive& primitive =
                     primitives[primitive_index];
 
+                const GPURay primitive_ray =
+                    gpu_primitive_to_local_ray(primitive, ray);
+
                 float hit_t;
                 float hit_x;
                 float hit_y;
@@ -2790,7 +2793,7 @@ __device__ GPUTraversalResult gpu_bvh_hit(
                 if (primitive.type == GPUPrimitiveType::Quad) {
                     primitive_hit = gpu_quad_hit(
                         primitive,
-                        ray,
+                        primitive_ray,
                         ray_t_min,
                         result.t,
                         hit_t,
@@ -2808,7 +2811,7 @@ __device__ GPUTraversalResult gpu_bvh_hit(
                 else if (primitive.type == GPUPrimitiveType::Triangle) {
                     primitive_hit = gpu_triangle_hit(
                         primitive,
-                        ray,
+                        primitive_ray,
                         ray_t_min,
                         result.t,
                         hit_t,
@@ -2823,7 +2826,7 @@ __device__ GPUTraversalResult gpu_bvh_hit(
                 else if (primitive.type == GPUPrimitiveType::Sphere) {
                     primitive_hit = gpu_sphere_hit(
                         primitive,
-                        ray,
+                        primitive_ray,
                         ray_t_min,
                         result.t,
                         hit_t,
@@ -2838,7 +2841,7 @@ __device__ GPUTraversalResult gpu_bvh_hit(
                 else if (primitive.type == GPUPrimitiveType::Cone) {
                     primitive_hit = gpu_cone_hit(
                         primitive,
-                        ray,
+                        primitive_ray,
                         ray_t_min,
                         result.t,
                         hit_t,
@@ -2857,7 +2860,7 @@ __device__ GPUTraversalResult gpu_bvh_hit(
                 ) {
                     primitive_hit = gpu_quadric_hit(
                         primitive,
-                        ray,
+                        primitive_ray,
                         ray_t_min,
                         result.t,
                         hit_t,
@@ -2872,7 +2875,7 @@ __device__ GPUTraversalResult gpu_bvh_hit(
                 else if (primitive.type == GPUPrimitiveType::Torus) {
                     primitive_hit = gpu_torus_hit(
                         primitive,
-                        ray,
+                        primitive_ray,
                         ray_t_min,
                         result.t,
                         hit_t,
@@ -2889,7 +2892,7 @@ __device__ GPUTraversalResult gpu_bvh_hit(
                 ) {
                     primitive_hit = gpu_bohemian_dome_hit(
                         primitive,
-                        ray,
+                        primitive_ray,
                         ray_t_min,
                         result.t,
                         hit_t,
@@ -2903,48 +2906,61 @@ __device__ GPUTraversalResult gpu_bvh_hit(
                 }
                 else if (primitive.type == GPUPrimitiveType::BohemianDome) {
                     primitive_hit = gpu_bohemian_dome_hit(
-                        primitive, ray, ray_t_min, result.t,
+                        primitive, primitive_ray, ray_t_min, result.t,
                         hit_t, hit_x, hit_y, hit_z,
                         hit_normal_x, hit_normal_y, hit_normal_z
                     );
                 }
                 else if (primitive.type == GPUPrimitiveType::ChairSurface) {
                     primitive_hit = gpu_chair_surface_hit(
-                        primitive, ray, ray_t_min, result.t,
+                        primitive, primitive_ray, ray_t_min, result.t,
                         hit_t, hit_x, hit_y, hit_z,
                         hit_normal_x, hit_normal_y, hit_normal_z
                     );
                 }
                 else if (primitive.type == GPUPrimitiveType::KummerSurface) {
                     primitive_hit = gpu_kummer_surface_hit(
-                        primitive, ray, ray_t_min, result.t,
+                        primitive, primitive_ray, ray_t_min, result.t,
                         hit_t, hit_x, hit_y, hit_z,
                         hit_normal_x, hit_normal_y, hit_normal_z
                     );
                 }
                 else if (primitive.type == GPUPrimitiveType::RomanSurface) {
                     primitive_hit = gpu_roman_surface_hit(
-                        primitive, ray, ray_t_min, result.t,
+                        primitive, primitive_ray, ray_t_min, result.t,
                         hit_t, hit_x, hit_y, hit_z,
                         hit_normal_x, hit_normal_y, hit_normal_z
                     );
                 }
                 else if (primitive.type == GPUPrimitiveType::GoursatSurface) {
                     primitive_hit = gpu_goursat_surface_hit(
-                        primitive, ray, ray_t_min, result.t,
+                        primitive, primitive_ray, ray_t_min, result.t,
                         hit_t, hit_x, hit_y, hit_z,
                         hit_normal_x, hit_normal_y, hit_normal_z
                     );
                 }
                 else if (primitive.type == GPUPrimitiveType::TangleCube) {
                     primitive_hit = gpu_tangle_cube_hit(
-                        primitive, ray, ray_t_min, result.t,
+                        primitive, primitive_ray, ray_t_min, result.t,
                         hit_t, hit_x, hit_y, hit_z,
                         hit_normal_x, hit_normal_y, hit_normal_z
                     );
                 }
 
                 if (primitive_hit) {
+                    gpu_primitive_point_to_world(
+                        primitive,
+                        hit_x,
+                        hit_y,
+                        hit_z
+                    );
+
+                    gpu_primitive_vector_to_world(
+                        primitive,
+                        hit_normal_x,
+                        hit_normal_z
+                    );
+
                     result.t = hit_t;
                     result.primitive_index = primitive_index;
                     result.hit = 1;

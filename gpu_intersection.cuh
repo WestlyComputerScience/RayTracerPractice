@@ -8,6 +8,78 @@ struct GPURay {
     float direction_x, direction_y, direction_z;
 };
 
+__host__ __device__
+inline GPURay gpu_primitive_to_local_ray(
+    const GPUPrimitive& primitive,
+    const GPURay& ray
+) {
+    if (!primitive.has_transform) {
+        return ray;
+    }
+
+    const float translated_x =
+        ray.origin_x - primitive.transform_offset_x;
+    const float translated_y =
+        ray.origin_y - primitive.transform_offset_y;
+    const float translated_z =
+        ray.origin_z - primitive.transform_offset_z;
+
+    return GPURay{
+        primitive.transform_cos_theta * translated_x
+            - primitive.transform_sin_theta * translated_z,
+        translated_y,
+        primitive.transform_sin_theta * translated_x
+            + primitive.transform_cos_theta * translated_z,
+        primitive.transform_cos_theta * ray.direction_x
+            - primitive.transform_sin_theta * ray.direction_z,
+        ray.direction_y,
+        primitive.transform_sin_theta * ray.direction_x
+            + primitive.transform_cos_theta * ray.direction_z
+    };
+}
+
+__host__ __device__
+inline void gpu_primitive_point_to_world(
+    const GPUPrimitive& primitive,
+    float& x,
+    float& y,
+    float& z
+) {
+    if (!primitive.has_transform) {
+        return;
+    }
+
+    const float local_x = x;
+    const float local_z = z;
+
+    x = primitive.transform_cos_theta * local_x
+        + primitive.transform_sin_theta * local_z
+        + primitive.transform_offset_x;
+    y += primitive.transform_offset_y;
+    z = -primitive.transform_sin_theta * local_x
+        + primitive.transform_cos_theta * local_z
+        + primitive.transform_offset_z;
+}
+
+__host__ __device__
+inline void gpu_primitive_vector_to_world(
+    const GPUPrimitive& primitive,
+    float& x,
+    float& z
+) {
+    if (!primitive.has_transform) {
+        return;
+    }
+
+    const float local_x = x;
+    const float local_z = z;
+
+    x = primitive.transform_cos_theta * local_x
+        + primitive.transform_sin_theta * local_z;
+    z = -primitive.transform_sin_theta * local_x
+        + primitive.transform_cos_theta * local_z;
+}
+
 // Returns whether a ray intersects a GPU bounding box.
 __host__ __device__
 inline bool gpu_aabb_hit(

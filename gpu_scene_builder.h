@@ -2,10 +2,13 @@
 #ifndef GPU_SCENE_BUILDER_H
 #define GPU_SCENE_BUILDER_H
 
+#include <algorithm>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
 #include "material.h"
+#include "constant_medium.h"
 #include "texture.h"
 #include "gpu_scene.h"
 #include "quad.h"
@@ -15,6 +18,7 @@
 #include "quadrics.h"
 #include "quartic.h"
 #include "triangle.h"
+#include "bvh.h"
 
 inline Color get_solid_texture_color(
     const shared_ptr<Texture>& texture
@@ -747,6 +751,572 @@ inline GPUPrimitive add_sphere_to_gpu_scene(
     );
 }
 
+struct GPURigidTransform {
+    float cos_theta = 1.0f;
+    float sin_theta = 0.0f;
+
+    float offset_x = 0.0f;
+    float offset_y = 0.0f;
+    float offset_z = 0.0f;
+};
+
+inline void transform_rigid_point(
+    float& x,
+    float& y,
+    float& z,
+    const GPURigidTransform& transform
+) {
+    const float old_x = x;
+    const float old_z = z;
+
+    x = transform.cos_theta * old_x
+      + transform.sin_theta * old_z
+      + transform.offset_x;
+
+    y += transform.offset_y;
+
+    z = -transform.sin_theta * old_x
+      + transform.cos_theta * old_z
+      + transform.offset_z;
+}
+
+inline void transform_rigid_vector(
+    float& x,
+    float& y,
+    float& z,
+    const GPURigidTransform& transform
+) {
+    const float old_x = x;
+    const float old_z = z;
+
+    x = transform.cos_theta * old_x
+      + transform.sin_theta * old_z;
+
+    z = -transform.sin_theta * old_x
+      + transform.cos_theta * old_z;
+
+    (void)y;
+}
+
+inline GPURigidTransform compose_gpu_translate(
+    const GPURigidTransform& parent,
+    const Vec3& offset
+) {
+    GPURigidTransform child = parent;
+
+    float x = static_cast<float>(offset.x());
+    float y = static_cast<float>(offset.y());
+    float z = static_cast<float>(offset.z());
+
+    transform_rigid_vector(x, y, z, parent);
+
+    child.offset_x += x;
+    child.offset_y += y;
+    child.offset_z += z;
+    return child;
+}
+
+inline GPURigidTransform compose_gpu_rotate_y(
+    const GPURigidTransform& parent,
+    const RotateY& rotation
+) {
+    GPURigidTransform child = parent;
+
+    const float local_cos =
+        static_cast<float>(rotation.get_cos_theta());
+    const float local_sin =
+        static_cast<float>(rotation.get_sin_theta());
+
+    child.cos_theta =
+        parent.cos_theta * local_cos -
+        parent.sin_theta * local_sin;
+    child.sin_theta =
+        parent.sin_theta * local_cos +
+        parent.cos_theta * local_sin;
+
+    return child;
+}
+
+inline void apply_gpu_scene_transform(
+    GPUPrimitive& primitive,
+    const GPURigidTransform& transform
+) {
+    const bool is_identity =
+        transform.cos_theta == 1.0f &&
+        transform.sin_theta == 0.0f &&
+        transform.offset_x == 0.0f &&
+        transform.offset_y == 0.0f &&
+        transform.offset_z == 0.0f;
+
+    if (is_identity) {
+        return;
+    }
+
+    primitive.has_transform = 1;
+    primitive.transform_cos_theta = transform.cos_theta;
+    primitive.transform_sin_theta = transform.sin_theta;
+    primitive.transform_offset_x = transform.offset_x;
+    primitive.transform_offset_y = transform.offset_y;
+    primitive.transform_offset_z = transform.offset_z;
+
+    const float local_min[3] = {
+        primitive.min_x,
+        primitive.min_y,
+        primitive.min_z
+    };
+    const float local_max[3] = {
+        primitive.max_x,
+        primitive.max_y,
+        primitive.max_z
+    };
+
+    float min_x = std::numeric_limits<float>::infinity();
+    float min_y = std::numeric_limits<float>::infinity();
+    float min_z = std::numeric_limits<float>::infinity();
+    float max_x = -std::numeric_limits<float>::infinity();
+    float max_y = -std::numeric_limits<float>::infinity();
+    float max_z = -std::numeric_limits<float>::infinity();
+
+    for (int x_side = 0; x_side < 2; ++x_side) {
+        for (int y_side = 0; y_side < 2; ++y_side) {
+            for (int z_side = 0; z_side < 2; ++z_side) {
+                float x = local_min[0] +
+                    x_side * (local_max[0] - local_min[0]);
+                float y = local_min[1] +
+                    y_side * (local_max[1] - local_min[1]);
+                float z = local_min[2] +
+                    z_side * (local_max[2] - local_min[2]);
+
+                transform_rigid_point(
+                    x, y, z, transform
+                );
+
+                min_x = std::min(min_x, x);
+                min_y = std::min(min_y, y);
+                min_z = std::min(min_z, z);
+                max_x = std::max(max_x, x);
+                max_y = std::max(max_y, y);
+                max_z = std::max(max_z, z);
+            }
+        }
+    }
+
+    primitive.min_x = min_x;
+    primitive.min_y = min_y;
+    primitive.min_z = min_z;
+    primitive.max_x = max_x;
+    primitive.max_y = max_y;
+    primitive.max_z = max_z;
+}
+
+inline bool extract_medium_sphere_boundary(
+    const shared_ptr<Hittable>& object,
+    const GPURigidTransform& transform,
+    GPUMedium& medium
+) {
+    if (!object) {
+        throw std::runtime_error(
+            "GPU medium boundary contains a null object."
+        );
+    }
+
+    if (auto sphere =
+        std::dynamic_pointer_cast<Sphere>(object)) {
+        if (!sphere->is_stationary()) {
+            throw std::runtime_error(
+                "GPU constant-medium sphere boundaries "
+                "must be stationary."
+            );
+        }
+
+        const Point3& center = sphere->get_center();
+
+        medium.center_x = static_cast<float>(center.x());
+        medium.center_y = static_cast<float>(center.y());
+        medium.center_z = static_cast<float>(center.z());
+
+        transform_rigid_point(
+            medium.center_x,
+            medium.center_y,
+            medium.center_z,
+            transform
+        );
+
+        medium.radius = static_cast<float>(sphere->get_radius());
+        return true;
+    }
+
+    if (auto translated =
+        std::dynamic_pointer_cast<Translate>(object)) {
+        GPURigidTransform child_transform = transform;
+
+        const Vec3& offset = translated->get_offset();
+
+        float offset_x = static_cast<float>(offset.x());
+        float offset_y = static_cast<float>(offset.y());
+        float offset_z = static_cast<float>(offset.z());
+
+        transform_rigid_vector(
+            offset_x,
+            offset_y,
+            offset_z,
+            transform
+        );
+
+        child_transform.offset_x += offset_x;
+        child_transform.offset_y += offset_y;
+        child_transform.offset_z += offset_z;
+
+        return extract_medium_sphere_boundary(
+            translated->get_object(),
+            child_transform,
+            medium
+        );
+    }
+
+    if (auto rotated =
+        std::dynamic_pointer_cast<RotateY>(object)) {
+        GPURigidTransform child_transform = transform;
+
+        const float local_cos =
+            static_cast<float>(rotated->get_cos_theta());
+
+        const float local_sin =
+            static_cast<float>(rotated->get_sin_theta());
+
+        const float old_cos = transform.cos_theta;
+        const float old_sin = transform.sin_theta;
+
+        child_transform.cos_theta =
+            old_cos * local_cos - old_sin * local_sin;
+
+        child_transform.sin_theta =
+            old_sin * local_cos + old_cos * local_sin;
+
+        return extract_medium_sphere_boundary(
+            rotated->get_object(),
+            child_transform,
+            medium
+        );
+    }
+
+    return false;
+}
+
+inline GPUPrimitive transform_medium_boundary_quad(
+    const Quad& quad,
+    const GPURigidTransform& transform
+) {
+    GPUPrimitive primitive = convert_quad_to_gpu(quad, -1);
+
+    float qx = primitive.parameters[0];
+    float qy = primitive.parameters[1];
+    float qz = primitive.parameters[2];
+
+    float ux = primitive.parameters[3];
+    float uy = primitive.parameters[4];
+    float uz = primitive.parameters[5];
+
+    float vx = primitive.parameters[6];
+    float vy = primitive.parameters[7];
+    float vz = primitive.parameters[8];
+
+    float nx = primitive.parameters[9];
+    float ny = primitive.parameters[10];
+    float nz = primitive.parameters[11];
+
+    transform_rigid_point(
+        qx, qy, qz, transform
+    );
+
+    transform_rigid_vector(
+        ux, uy, uz, transform
+    );
+
+    transform_rigid_vector(
+        vx, vy, vz, transform
+    );
+
+    transform_rigid_vector(
+        nx, ny, nz, transform
+    );
+
+    primitive.parameters[0] = qx;
+    primitive.parameters[1] = qy;
+    primitive.parameters[2] = qz;
+
+    primitive.parameters[3] = ux;
+    primitive.parameters[4] = uy;
+    primitive.parameters[5] = uz;
+
+    primitive.parameters[6] = vx;
+    primitive.parameters[7] = vy;
+    primitive.parameters[8] = vz;
+
+    primitive.parameters[9] = nx;
+    primitive.parameters[10] = ny;
+    primitive.parameters[11] = nz;
+
+    primitive.parameters[12] =
+        nx * qx + ny * qy + nz * qz;
+
+    const float corner_x[4] = {
+        qx,
+        qx + ux,
+        qx + vx,
+        qx + ux + vx
+    };
+
+    const float corner_y[4] = {
+        qy,
+        qy + uy,
+        qy + vy,
+        qy + uy + vy
+    };
+
+    const float corner_z[4] = {
+        qz,
+        qz + uz,
+        qz + vz,
+        qz + uz + vz
+    };
+
+    float min_x = corner_x[0];
+    float min_y = corner_y[0];
+    float min_z = corner_z[0];
+
+    float max_x = corner_x[0];
+    float max_y = corner_y[0];
+    float max_z = corner_z[0];
+
+    for (int i = 1; i < 4; i++) {
+        min_x = std::min(min_x, corner_x[i]);
+        min_y = std::min(min_y, corner_y[i]);
+        min_z = std::min(min_z, corner_z[i]);
+
+        max_x = std::max(max_x, corner_x[i]);
+        max_y = std::max(max_y, corner_y[i]);
+        max_z = std::max(max_z, corner_z[i]);
+    }
+
+    constexpr float padding = 0.0001f;
+
+    primitive.min_x = min_x - padding;
+    primitive.min_y = min_y - padding;
+    primitive.min_z = min_z - padding;
+
+    primitive.max_x = max_x + padding;
+    primitive.max_y = max_y + padding;
+    primitive.max_z = max_z + padding;
+
+    return primitive;
+}
+
+inline void flatten_medium_boundary(
+    const shared_ptr<Hittable>& object,
+    const GPURigidTransform& transform,
+    std::vector<GPUPrimitive>& output
+) {
+    if (!object) {
+        throw std::runtime_error(
+            "GPU medium boundary contains a null object."
+        );
+    }
+
+    if (auto translated =
+        std::dynamic_pointer_cast<Translate>(object)) {
+
+        GPURigidTransform child_transform = transform;
+
+        const Vec3& offset = translated->get_offset();
+
+        float ox = static_cast<float>(offset.x());
+        float oy = static_cast<float>(offset.y());
+        float oz = static_cast<float>(offset.z());
+
+        const float rotated_x =
+            transform.cos_theta * ox +
+            transform.sin_theta * oz;
+
+        const float rotated_z =
+            -transform.sin_theta * ox +
+            transform.cos_theta * oz;
+
+        child_transform.offset_x += rotated_x;
+        child_transform.offset_y += oy;
+        child_transform.offset_z += rotated_z;
+
+        flatten_medium_boundary(
+            translated->get_object(),
+            child_transform,
+            output
+        );
+
+        return;
+    }
+
+    if (auto rotated =
+        std::dynamic_pointer_cast<RotateY>(object)) {
+
+        GPURigidTransform child_transform = transform;
+
+        const float local_cos =
+            static_cast<float>(rotated->get_cos_theta());
+
+        const float local_sin =
+            static_cast<float>(rotated->get_sin_theta());
+
+        const float old_cos = transform.cos_theta;
+        const float old_sin = transform.sin_theta;
+
+        child_transform.cos_theta =
+            old_cos * local_cos - old_sin * local_sin;
+
+        child_transform.sin_theta =
+            old_sin * local_cos + old_cos * local_sin;
+
+        flatten_medium_boundary(
+            rotated->get_object(),
+            child_transform,
+            output
+        );
+
+        return;
+    }
+
+    if (auto list =
+        std::dynamic_pointer_cast<HittableList>(object)) {
+
+        for (const auto& child : list->objects) {
+            flatten_medium_boundary(
+                child,
+                transform,
+                output
+            );
+        }
+
+        return;
+    }
+
+    if (auto node =
+        std::dynamic_pointer_cast<BvhNode>(object)) {
+
+        flatten_medium_boundary(
+            node->get_left(),
+            transform,
+            output
+        );
+
+        flatten_medium_boundary(
+            node->get_right(),
+            transform,
+            output
+        );
+
+        return;
+    }
+
+    if (auto quad =
+        std::dynamic_pointer_cast<Quad>(object)) {
+
+        output.push_back(
+            transform_medium_boundary_quad(
+                *quad,
+                transform
+            )
+        );
+
+        return;
+    }
+
+    throw std::runtime_error(
+        "GPU constant-medium composite boundaries currently "
+        "support collections of Quads, including box() boundaries."
+    );
+}
+
+inline GPUMedium add_medium_to_gpu_scene(
+    GPUScene& scene,
+    const ConstantMedium& medium,
+    const GPURigidTransform& transform =
+        GPURigidTransform{}
+) {
+    if (medium.get_density() <= 0.0) {
+        throw std::runtime_error(
+            "GPU constant-medium density must be positive."
+        );
+    }
+
+    auto isotropic =
+        std::dynamic_pointer_cast<Isotropic>(
+            medium.get_phase_function()
+        );
+
+    if (!isotropic) {
+        throw std::runtime_error(
+            "GPU constant media require an Isotropic phase function."
+        );
+    }
+
+    GPUMedium gpu_medium{};
+
+    gpu_medium.neg_inv_density =
+        static_cast<float>(-1.0 / medium.get_density());
+
+    gpu_medium.material_index =
+        add_material_to_gpu_scene(
+            scene,
+            isotropic
+        );
+
+    gpu_medium.boundary_start = 0;
+    gpu_medium.boundary_count = 0;
+
+    if (extract_medium_sphere_boundary(
+        medium.get_boundary(),
+        transform,
+        gpu_medium
+    )) {
+        return gpu_medium;
+    }
+
+    std::vector<GPUPrimitive> boundary_faces;
+
+    flatten_medium_boundary(
+        medium.get_boundary(),
+        transform,
+        boundary_faces
+    );
+
+    if (boundary_faces.size() != 6) {
+        throw std::runtime_error(
+            "GPU box medium boundaries must contain exactly "
+            "six Quad faces."
+        );
+    }
+
+    gpu_medium.boundary_start =
+        static_cast<int>(
+            scene.medium_boundary_primitives.size()
+        );
+
+    gpu_medium.boundary_count =
+        static_cast<int>(boundary_faces.size());
+
+    gpu_medium.center_x = 0.0f;
+    gpu_medium.center_y = 0.0f;
+    gpu_medium.center_z = 0.0f;
+    gpu_medium.radius = 0.0f;
+
+    scene.medium_boundary_primitives.insert(
+        scene.medium_boundary_primitives.end(),
+        boundary_faces.begin(),
+        boundary_faces.end()
+    );
+
+    return gpu_medium;
+}
+
 inline GPUPrimitive add_cone_to_gpu_scene(
     GPUScene& scene,
     const Cone& cone
@@ -921,132 +1491,166 @@ inline GPUPrimitive add_triangle_to_gpu_scene(
     );
 }
 
+inline void append_hittable_to_gpu_scene(
+    GPUScene& scene,
+    const shared_ptr<Hittable>& object,
+    const GPURigidTransform& transform
+) {
+    if (!object) {
+        throw std::runtime_error(
+            "GPU scene contains a null object."
+        );
+    }
+
+    if (auto list = std::dynamic_pointer_cast<HittableList>(object)) {
+        for (const auto& child : list->objects) {
+            append_hittable_to_gpu_scene(
+                scene,
+                child,
+                transform
+            );
+        }
+
+        return;
+    }
+
+    if (auto node = std::dynamic_pointer_cast<BvhNode>(object)) {
+        append_hittable_to_gpu_scene(
+            scene,
+            node->get_left(),
+            transform
+        );
+
+        if (node->get_right() != node->get_left()) {
+            append_hittable_to_gpu_scene(
+                scene,
+                node->get_right(),
+                transform
+            );
+        }
+
+        return;
+    }
+
+    if (auto translated =
+        std::dynamic_pointer_cast<Translate>(object)) {
+        append_hittable_to_gpu_scene(
+            scene,
+            translated->get_object(),
+            compose_gpu_translate(
+                transform,
+                translated->get_offset()
+            )
+        );
+
+        return;
+    }
+
+    if (auto rotated =
+        std::dynamic_pointer_cast<RotateY>(object)) {
+        append_hittable_to_gpu_scene(
+            scene,
+            rotated->get_object(),
+            compose_gpu_rotate_y(transform, *rotated)
+        );
+
+        return;
+    }
+
+    if (auto medium =
+        std::dynamic_pointer_cast<ConstantMedium>(object)) {
+        scene.media.push_back(
+            add_medium_to_gpu_scene(
+                scene,
+                *medium,
+                transform
+            )
+        );
+
+        return;
+    }
+
+    GPUPrimitive primitive{};
+
+    if (auto quad = std::dynamic_pointer_cast<Quad>(object)) {
+        primitive = add_quad_to_gpu_scene(scene, *quad);
+    } else if (auto triangle =
+        std::dynamic_pointer_cast<Triangle>(object)) {
+        primitive = add_triangle_to_gpu_scene(scene, *triangle);
+    } else if (auto sphere =
+        std::dynamic_pointer_cast<Sphere>(object)) {
+        primitive = add_sphere_to_gpu_scene(scene, *sphere);
+    } else if (auto torus =
+        std::dynamic_pointer_cast<Torus>(object)) {
+        primitive = add_torus_to_gpu_scene(scene, *torus);
+    } else if (auto bohemian_dome =
+        std::dynamic_pointer_cast<BohemianDome>(object)) {
+        primitive = add_bohemian_dome_to_gpu_scene(
+            scene, *bohemian_dome
+        );
+    } else if (auto chair_surface =
+        std::dynamic_pointer_cast<ChairSurface>(object)) {
+        primitive = add_chair_surface_to_gpu_scene(
+            scene, *chair_surface
+        );
+    } else if (auto kummer_surface =
+        std::dynamic_pointer_cast<KummerSurface>(object)) {
+        primitive = add_kummer_surface_to_gpu_scene(
+            scene, *kummer_surface
+        );
+    } else if (auto roman_surface =
+        std::dynamic_pointer_cast<RomanSurface>(object)) {
+        primitive = add_roman_surface_to_gpu_scene(
+            scene, *roman_surface
+        );
+    } else if (auto goursat_surface =
+        std::dynamic_pointer_cast<GoursatSurface>(object)) {
+        primitive = add_goursat_surface_to_gpu_scene(
+            scene, *goursat_surface
+        );
+    } else if (auto tangle_cube =
+        std::dynamic_pointer_cast<TangleCube>(object)) {
+        primitive = add_tangle_cube_to_gpu_scene(
+            scene, *tangle_cube
+        );
+    } else if (auto cone =
+        std::dynamic_pointer_cast<Cone>(object)) {
+        primitive = add_cone_to_gpu_scene(scene, *cone);
+    } else if (auto cylinder =
+        std::dynamic_pointer_cast<Cylinder>(object)) {
+        primitive = add_cylinder_to_gpu_scene(scene, *cylinder);
+    } else if (auto hyperboloid =
+        std::dynamic_pointer_cast<Hyperboloid>(object)) {
+        primitive = add_hyperboloid_to_gpu_scene(
+            scene, *hyperboloid
+        );
+    } else if (auto hyperbolic_paraboloid =
+        std::dynamic_pointer_cast<HyperbolicParaboloid>(object)) {
+        primitive = add_hyperbolic_paraboloid_to_gpu_scene(
+            scene, *hyperbolic_paraboloid
+        );
+    } else {
+        throw std::runtime_error(
+            "GPU scene builder currently does not support this object type."
+        );
+    }
+
+    apply_gpu_scene_transform(primitive, transform);
+    scene.primitives.push_back(primitive);
+}
+
 inline GPUScene build_gpu_scene_from_list(
     const HittableList& world
 ) {
     GPUScene scene{};
+    const GPURigidTransform identity{};
 
     for (const auto& object : world.objects) {
-        GPUPrimitive primitive{};
-
-        if (auto quad = std::dynamic_pointer_cast<Quad>(object)) {
-
-            primitive = add_quad_to_gpu_scene(
-                scene,
-                *quad
-            );
-
-        } else if (auto triangle =
-            std::dynamic_pointer_cast<Triangle>(object)) {
-
-            primitive = add_triangle_to_gpu_scene(
-                scene,
-                *triangle
-            );
-
-        } else if (auto sphere =
-            std::dynamic_pointer_cast<Sphere>(object)) {
-
-            primitive = add_sphere_to_gpu_scene(
-                scene,
-                *sphere
-            );
-
-        } else if (auto torus =
-            std::dynamic_pointer_cast<Torus>(object)) {
-
-            primitive = add_torus_to_gpu_scene(
-                scene,
-                *torus
-            );
-
-        } else if (auto bohemian_dome =
-            std::dynamic_pointer_cast<BohemianDome>(object)) {
-
-            primitive = add_bohemian_dome_to_gpu_scene(
-                scene,
-                *bohemian_dome
-            );
-
-        } else if (auto chair_surface =
-            std::dynamic_pointer_cast<ChairSurface>(object)) {
-
-            primitive = add_chair_surface_to_gpu_scene(
-                scene,
-                *chair_surface
-            );
-
-        } else if (auto kummer_surface =
-            std::dynamic_pointer_cast<KummerSurface>(object)) {
-
-            primitive = add_kummer_surface_to_gpu_scene(
-                scene,
-                *kummer_surface
-            );
-
-        } else if (auto roman_surface =
-            std::dynamic_pointer_cast<RomanSurface>(object)) {
-
-            primitive = add_roman_surface_to_gpu_scene(
-                scene,
-                *roman_surface
-            );
-
-        } else if (auto goursat_surface =
-            std::dynamic_pointer_cast<GoursatSurface>(object)) {
-
-            primitive = add_goursat_surface_to_gpu_scene(
-                scene,
-                *goursat_surface
-            );
-
-        } else if (auto tangle_cube =
-            std::dynamic_pointer_cast<TangleCube>(object)) {
-
-            primitive = add_tangle_cube_to_gpu_scene(
-                scene,
-                *tangle_cube
-            );
-
-        } else if (auto cone =
-            std::dynamic_pointer_cast<Cone>(object)) {
-
-            primitive = add_cone_to_gpu_scene(
-                scene,
-                *cone
-            );
-
-        } else if (auto cylinder =
-            std::dynamic_pointer_cast<Cylinder>(object)) {
-
-            primitive = add_cylinder_to_gpu_scene(
-                scene,
-                *cylinder
-            );
-
-        } else if (auto hyperboloid =
-            std::dynamic_pointer_cast<Hyperboloid>(object)) {
-
-            primitive = add_hyperboloid_to_gpu_scene(
-                scene,
-                *hyperboloid
-            );
-
-        } else if (auto hyperbolic_paraboloid =
-            std::dynamic_pointer_cast<HyperbolicParaboloid>(object)) {
-
-            primitive = add_hyperbolic_paraboloid_to_gpu_scene(
-                scene,
-                *hyperbolic_paraboloid
-            );
-
-        } else {
-            throw std::runtime_error(
-                "GPU scene builder currently does not support this object type."
-            );
-        }
-
-        scene.primitives.push_back(primitive);
+        append_hittable_to_gpu_scene(
+            scene,
+            object,
+            identity
+        );
     }
 
     build_gpu_bvh(scene);

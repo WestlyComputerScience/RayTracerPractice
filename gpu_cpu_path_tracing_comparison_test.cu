@@ -26,6 +26,7 @@
 #include "gpu_render.cuh"
 #include "gpu_traversal.cuh"
 #include "gpu_intersection.cuh"
+#include "gpu_pdf.cuh"
 
 void check_cuda(cudaError_t error, const char* operation) {
     if (error != cudaSuccess) {
@@ -34,6 +35,289 @@ void check_cuda(cudaError_t error, const char* operation) {
             cudaGetErrorString(error)
         );
     }
+}
+
+struct GPUSceneGraphTestResult {
+    GPUTraversalResult hit;
+    int light_sampled;
+    float light_pdf;
+};
+
+__global__ void gpu_scene_graph_test_kernel(
+    const GPUBvhNode* nodes,
+    const GPUPrimitive* primitives,
+    int node_count,
+    int primitive_count,
+    const int* light_indices,
+    int light_count,
+    GPUSceneGraphTestResult* result
+) {
+    if (blockIdx.x != 0 || threadIdx.x != 0) {
+        return;
+    }
+
+    result->hit = gpu_bvh_hit(
+        nodes,
+        primitives,
+        node_count,
+        primitive_count,
+        GPURay{11.0f, 2.2f, 2.8f, -1.0f, 0.0f, 0.0f},
+        0.001f,
+        100.0f
+    );
+
+    const GPUHittablePdf origin{0.0f, 0.5f, -100.5f};
+    unsigned int seed = 321u;
+    float direction_x;
+    float direction_y;
+    float direction_z;
+
+    result->light_sampled = gpu_hittable_pdf_generate(
+        primitives,
+        light_indices,
+        light_count,
+        origin,
+        seed,
+        direction_x,
+        direction_y,
+        direction_z
+    ) ? 1 : 0;
+
+    result->light_pdf = gpu_hittable_pdf_value(
+        primitives,
+        light_indices,
+        light_count,
+        origin,
+        direction_x,
+        direction_y,
+        direction_z
+    );
+}
+
+void run_gpu_scene_graph_conversion_tests() {
+    const auto material = make_shared<Lambertian>(
+        Color(0.5, 0.5, 0.5)
+    );
+    const auto light = make_shared<DiffuseLight>(
+        Color(4.0, 4.0, 4.0)
+    );
+
+    auto transformed_triangle = make_shared<Triangle>(
+        Point3(0, 0, 0),
+        Point3(1, 0, 0),
+        Point3(0, 1, 0),
+        material
+    );
+
+    HittableList singleton;
+    singleton.add(transformed_triangle);
+
+    shared_ptr<Hittable> nested_scene =
+        make_shared<Translate>(
+            make_shared<RotateY>(
+                make_shared<BvhNode>(singleton),
+                90.0
+            ),
+            Vec3(10, 2, 3)
+        );
+
+    HittableList mesh_objects;
+    mesh_objects.add(make_shared<Triangle>(
+        Point3(0, 0, 0),
+        Point3(1, 0, 0),
+        Point3(0, 1, 0),
+        material
+    ));
+    mesh_objects.add(make_shared<Triangle>(
+        Point3(2, 0, 0),
+        Point3(3, 0, 0),
+        Point3(2, 1, 0),
+        material
+    ));
+    mesh_objects.add(make_shared<Quad>(
+        Point3(0, 0, 2),
+        Vec3(1, 0, 0),
+        Vec3(0, 1, 0),
+        light
+    ));
+
+    HittableList world;
+    world.add(make_shared<HittableList>(nested_scene));
+    world.add(make_shared<HittableList>(
+        make_shared<RotateY>(
+            make_shared<Translate>(
+                make_shared<BvhNode>(mesh_objects),
+                Vec3(100, 0, 0)
+            ),
+            90.0
+        )
+    ));
+
+    const GPUScene scene = build_gpu_scene_from_list(world);
+    if (scene.primitives.size() != 4) {
+        throw std::runtime_error(
+            "Nested lists and BVHs should flatten to four primitives."
+        );
+    }
+
+    if (scene.light_indices.size() != 1) {
+        throw std::runtime_error(
+            "Flattening a transformed BVH should retain its light."
+        );
+    }
+
+    const GPUPrimitive& converted_light =
+        scene.primitives[scene.light_indices[0]];
+    if (
+        !converted_light.has_transform ||
+        fabsf(converted_light.transform_sin_theta - 1.0f) > 1e-4f ||
+        fabsf(converted_light.transform_offset_z + 100.0f) > 1e-4f
+    ) {
+        throw std::runtime_error(
+            "The BVH light's nested Translate/RotateY transform is incorrect."
+        );
+    }
+
+    const GPUPrimitive* converted_triangle = nullptr;
+    for (const GPUPrimitive& primitive : scene.primitives) {
+        if (
+            primitive.type == GPUPrimitiveType::Triangle &&
+            primitive.has_transform &&
+            fabsf(primitive.transform_offset_x - 10.0f) < 1e-4f
+        ) {
+            converted_triangle = &primitive;
+            break;
+        }
+    }
+
+    if (converted_triangle == nullptr) {
+        throw std::runtime_error(
+            "The transformed triangle was not preserved in the GPU scene."
+        );
+    }
+
+    float transformed_vertex_x = converted_triangle->parameters[3];
+    float transformed_vertex_y = converted_triangle->parameters[4];
+    float transformed_vertex_z = converted_triangle->parameters[5];
+    gpu_primitive_point_to_world(
+        *converted_triangle,
+        transformed_vertex_x,
+        transformed_vertex_y,
+        transformed_vertex_z
+    );
+
+    if (
+        fabsf(transformed_vertex_x - 10.0f) > 1e-4f ||
+        fabsf(transformed_vertex_y - 2.0f) > 1e-4f ||
+        fabsf(transformed_vertex_z - 2.0f) > 1e-4f
+    ) {
+        throw std::runtime_error(
+            "Composed RotateY and Translate transforms are incorrect."
+        );
+    }
+
+    HitRecord cpu_hit;
+    if (!world.hit(
+        Ray(
+            Point3(11.0, 2.2, 2.8),
+            Vec3(-1.0, 0.0, 0.0)
+        ),
+        Interval(0.001, 100.0),
+        cpu_hit
+    )) {
+        throw std::runtime_error(
+            "CPU reference ray missed the transformed triangle."
+        );
+    }
+
+    if (
+        std::fabs(cpu_hit.t - 1.0) > 1e-5 ||
+        std::fabs(cpu_hit.p.x() - 10.0) > 1e-5 ||
+        std::fabs(cpu_hit.p.y() - 2.2) > 1e-5 ||
+        std::fabs(cpu_hit.p.z() - 2.8) > 1e-5
+    ) {
+        throw std::runtime_error(
+            "CPU reference transform chain produced an unexpected hit."
+        );
+    }
+
+    GPUDeviceScene device_scene = upload_gpu_scene(scene);
+    GPUSceneGraphTestResult* device_result = nullptr;
+
+    try {
+        check_cuda(
+            cudaMalloc(
+                reinterpret_cast<void**>(&device_result),
+                sizeof(GPUSceneGraphTestResult)
+            ),
+            "Allocating GPU scene graph test result"
+        );
+
+        gpu_scene_graph_test_kernel<<<1, 1>>>(
+            device_scene.bvh_nodes,
+            device_scene.primitives,
+            static_cast<int>(device_scene.bvh_node_count),
+            static_cast<int>(device_scene.primitive_count),
+            device_scene.light_indices,
+            static_cast<int>(device_scene.light_count),
+            device_result
+        );
+
+        check_cuda(
+            cudaGetLastError(),
+            "Launching GPU scene graph test kernel"
+        );
+        check_cuda(
+            cudaDeviceSynchronize(),
+            "Running GPU scene graph test kernel"
+        );
+
+        GPUSceneGraphTestResult result{};
+        check_cuda(
+            cudaMemcpy(
+                &result,
+                device_result,
+                sizeof(result),
+                cudaMemcpyDeviceToHost
+            ),
+            "Copying GPU scene graph test result"
+        );
+
+        if (
+            !result.hit.hit ||
+            fabsf(result.hit.t - 1.0f) > 1e-4f ||
+            fabsf(result.hit.position_x - 10.0f) > 1e-4f ||
+            fabsf(result.hit.position_y - 2.2f) > 1e-4f ||
+            fabsf(result.hit.position_z - 2.8f) > 1e-4f ||
+            result.hit.normal_x < 0.99f
+        ) {
+            throw std::runtime_error(
+                "GPU traversal did not hit the transformed triangle correctly."
+            );
+        }
+
+        if (!result.light_sampled || result.light_pdf <= 0.0f) {
+            throw std::runtime_error(
+                "Transformed quad light sampling failed after BVH flattening."
+            );
+        }
+
+        check_cuda(
+            cudaFree(device_result),
+            "Freeing GPU scene graph test result"
+        );
+        device_result = nullptr;
+        free_gpu_scene(device_scene);
+    } catch (...) {
+        if (device_result != nullptr) {
+            cudaFree(device_result);
+        }
+        free_gpu_scene(device_scene);
+        throw;
+    }
+
+    std::cout
+        << "[PASS] Nested lists/BVHs, transformed triangle, and quad light\n";
 }
 
 struct GPUHitComparison {
@@ -56,6 +340,28 @@ struct GPUSphereTestInput {
 };
 
 struct GPUSphereTestResult {
+    int hit;
+    int primitive_index;
+
+    float t;
+
+    float position_x;
+    float position_y;
+    float position_z;
+
+    float normal_x;
+    float normal_y;
+    float normal_z;
+};
+
+struct GPUTriangleTestInput {
+    GPURay ray;
+    float t_min;
+    float t_max;
+    int primitive_count;
+};
+
+struct GPUTriangleTestResult {
     int hit;
     int primitive_index;
 
@@ -1156,6 +1462,120 @@ __global__ void sphere_intersection_test_kernel(
     results[index] = result;
 }
 
+__global__ void triangle_intersection_test_kernel(
+    const GPUPrimitive* primitives,
+    const GPUTriangleTestInput* tests,
+    GPUTriangleTestResult* results,
+    int test_count
+) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (index >= test_count) {
+        return;
+    }
+
+    const GPUTriangleTestInput& test = tests[index];
+
+    float closest_t = test.t_max;
+
+    int hit = 0;
+    int closest_primitive_index = -1;
+
+    float closest_x = 0.0f;
+    float closest_y = 0.0f;
+    float closest_z = 0.0f;
+
+    float closest_normal_x = 0.0f;
+    float closest_normal_y = 0.0f;
+    float closest_normal_z = 0.0f;
+
+    for (int i = 0; i < test.primitive_count; i++) {
+        const GPUPrimitive& primitive = primitives[i];
+
+        float hit_t;
+        float hit_x;
+        float hit_y;
+        float hit_z;
+
+        float normal_x;
+        float normal_y;
+        float normal_z;
+
+        const bool primitive_hit = gpu_triangle_hit(
+            primitive,
+            test.ray,
+            test.t_min,
+            closest_t,
+            hit_t,
+            hit_x,
+            hit_y,
+            hit_z,
+            normal_x,
+            normal_y,
+            normal_z
+        );
+
+        if (primitive_hit) {
+            hit = 1;
+            closest_t = hit_t;
+            closest_primitive_index = i;
+
+            closest_x = hit_x;
+            closest_y = hit_y;
+            closest_z = hit_z;
+
+            closest_normal_x = normal_x;
+            closest_normal_y = normal_y;
+            closest_normal_z = normal_z;
+        }
+    }
+
+    GPUTriangleTestResult result{};
+
+    result.hit = hit;
+    result.primitive_index = closest_primitive_index;
+    result.t = closest_t;
+
+    result.position_x = closest_x;
+    result.position_y = closest_y;
+    result.position_z = closest_z;
+
+    result.normal_x = closest_normal_x;
+    result.normal_y = closest_normal_y;
+    result.normal_z = closest_normal_z;
+
+    results[index] = result;
+}
+
+
+__global__ void triangle_bvh_intersection_test_kernel(
+    const GPUBvhNode* nodes,
+    const GPUPrimitive* primitives,
+    int node_count,
+    int primitive_count,
+    const GPUTriangleTestInput* tests,
+    GPUTraversalResult* results,
+    int test_count
+) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (index >= test_count) {
+        return;
+    }
+
+    const GPUTriangleTestInput& test = tests[index];
+
+    results[index] = gpu_bvh_hit(
+        nodes,
+        primitives,
+        node_count,
+        primitive_count,
+        test.ray,
+        test.t_min,
+        test.t_max
+    );
+}
+
 __global__ void cone_bvh_intersection_test_kernel(
     const GPUBvhNode* nodes,
     const GPUPrimitive* primitives,
@@ -1528,14 +1948,18 @@ void render_gpu_scene(
         (pixel_count + threads_per_block - 1) /
         threads_per_block;
 
-    gpu_render_path_tracing<<<blocks, threads_per_block>>>(
+    gpu_render_scene_multisample<<<blocks, threads_per_block>>>(
         camera,
         scene.bvh_nodes,
         scene.primitives,
+        scene.media,
+        scene.medium_boundary_primitives,
         scene.materials,
         scene.light_indices,
         static_cast<int>(scene.bvh_node_count),
         static_cast<int>(scene.primitive_count),
+        static_cast<int>(scene.medium_count),
+        static_cast<int>(scene.medium_boundary_primitive_count),
         static_cast<int>(scene.material_count),
         static_cast<int>(scene.light_count),
         device_pixels
@@ -1551,7 +1975,6 @@ void render_gpu_scene(
         "Executing GPU path-tracing kernel"
     );
 }
-
 void compare_gpu_bvh_to_linear(
     const GPUDeviceScene& scene
 ) {
@@ -2179,6 +2602,911 @@ void run_gpu_sphere_intersection_tests() {
     if (total_mismatches != 0) {
         throw std::runtime_error(
             "CPU/GPU sphere intersection tests failed."
+        );
+    }
+}
+
+// --------------------------------------------------
+// GPU constant-medium test structures.
+// --------------------------------------------------
+
+struct GPUMediumTestInput {
+    GPURay ray;
+    GPUMedium medium;
+
+    float t_min;
+    float t_max;
+
+    unsigned int seed;
+
+    int expected_hit;
+    int expected_seed_change;
+};
+
+struct GPUMediumTestResult {
+    int hit;
+    int is_medium;
+    int material_index;
+    int primitive_index;
+
+    float t;
+
+    unsigned int final_seed;
+};
+
+
+// --------------------------------------------------
+// GPU constant-medium test kernel.
+// --------------------------------------------------
+
+__global__ void gpu_medium_test_kernel(
+    const GPUMediumTestInput* tests,
+    const GPUPrimitive* boundary_primitives,
+    int boundary_primitive_count,
+    GPUMediumTestResult* results,
+    int test_count
+) {
+    const int index =
+        blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (index >= test_count) {
+        return;
+    }
+
+    const GPUMediumTestInput& test = tests[index];
+
+    unsigned int seed = test.seed;
+
+    const GPUSceneHit scene_hit = gpu_scene_hit(
+        nullptr,
+        nullptr,
+        &test.medium,
+        boundary_primitives,
+        0,
+        0,
+        1,
+        boundary_primitive_count,
+        test.ray,
+        test.t_min,
+        test.t_max,
+        seed
+    );
+
+    GPUMediumTestResult result{};
+
+    result.hit = scene_hit.hit.hit;
+    result.is_medium = scene_hit.is_medium;
+    result.material_index = scene_hit.material_index;
+    result.primitive_index = scene_hit.hit.primitive_index;
+    result.t = scene_hit.hit.t;
+    result.final_seed = seed;
+
+    results[index] = result;
+}
+
+
+// --------------------------------------------------
+// GPU constant-medium tests.
+// --------------------------------------------------
+
+void run_gpu_medium_tests() {
+    constexpr unsigned int initial_seed = 12345u;
+
+    constexpr float high_density_neg_inverse = -0.001f;
+    constexpr float low_density_neg_inverse = -10000.0f;
+
+    constexpr int medium_material_index = 7;
+
+    const GPUMedium high_density_medium{
+        0.0f,
+        0.0f,
+        0.0f,
+        1.0f,
+        0,
+        0,
+        high_density_neg_inverse,
+        medium_material_index
+    };
+
+    const GPUMedium low_density_medium{
+        0.0f,
+        0.0f,
+        0.0f,
+        1.0f,
+        0,
+        0,
+        low_density_neg_inverse,
+        medium_material_index
+    };
+
+    auto box_material = make_shared<Lambertian>(
+        Color(0.8, 0.8, 0.8)
+    );
+
+    shared_ptr<Hittable> transformed_box = box(
+        Point3(-1, -1, -1),
+        Point3(1, 1, 1),
+        box_material
+    );
+
+    transformed_box = make_shared<RotateY>(
+        transformed_box,
+        30.0
+    );
+
+    transformed_box = make_shared<Translate>(
+        transformed_box,
+        Vec3(4, 0, 0)
+    );
+
+    ConstantMedium box_medium_object(
+        transformed_box,
+        1000.0,
+        Color(0.9, 0.95, 1.0)
+    );
+
+    GPUScene box_medium_scene{};
+    GPUMedium box_medium = add_medium_to_gpu_scene(
+        box_medium_scene,
+        box_medium_object
+    );
+
+    if (box_medium.boundary_count != 6) {
+        throw std::runtime_error(
+            "Transformed GPU box medium should contain six faces."
+        );
+    }
+
+    box_medium.material_index = medium_material_index;
+
+    shared_ptr<Hittable> rotated_sphere = make_shared<Sphere>(
+        Point3(1, 0, 0),
+        1.0,
+        box_material
+    );
+
+    rotated_sphere = make_shared<RotateY>(
+        rotated_sphere,
+        90.0
+    );
+
+    rotated_sphere = make_shared<Translate>(
+        rotated_sphere,
+        Vec3(4, 0, 0)
+    );
+
+    ConstantMedium sphere_medium_object(
+        rotated_sphere,
+        1000.0,
+        Color(0.9, 0.95, 1.0)
+    );
+
+    GPUScene sphere_medium_scene{};
+    GPUMedium sphere_medium = add_medium_to_gpu_scene(
+        sphere_medium_scene,
+        sphere_medium_object
+    );
+
+    sphere_medium.material_index = medium_material_index;
+
+    const std::vector<std::string> test_names = {
+        "Medium event from outside sphere",
+        "Medium event from inside sphere",
+        "Ray misses medium boundary",
+        "Ray interval ends before medium",
+        "Medium event inside clipped ray interval",
+        "Free-flight distance exceeds medium",
+        "Medium event inside transformed box",
+        "Medium event inside transformed sphere"
+    };
+
+    const std::vector<GPUMediumTestInput> tests = {
+        // 1. Outside sphere.
+        // Sphere entry is at t=2. High density makes an event
+        // overwhelmingly likely before the ray exits.
+        {
+            GPURay{
+                0.0f, 0.0f, -3.0f,
+                0.0f, 0.0f, 1.0f
+            },
+            high_density_medium,
+            0.001f,
+            100.0f,
+            initial_seed,
+            1,
+            1
+        },
+
+        // 2. Ray begins inside the sphere.
+        // The available volume extends from t=0 to t=1.
+        {
+            GPURay{
+                0.0f, 0.0f, 0.0f,
+                1.0f, 0.0f, 0.0f
+            },
+            high_density_medium,
+            0.001f,
+            100.0f,
+            initial_seed,
+            1,
+            1
+        },
+
+        // 3. Ray misses the sphere entirely.
+        // No free-flight sample should be consumed.
+        {
+            GPURay{
+                0.0f, 0.0f, -3.0f,
+                0.0f, 2.0f, 1.0f
+            },
+            high_density_medium,
+            0.001f,
+            100.0f,
+            initial_seed,
+            0,
+            0
+        },
+
+        // 4. Ray interval ends before reaching the sphere.
+        // The medium must not produce an event.
+        {
+            GPURay{
+                0.0f, 0.0f, -3.0f,
+                0.0f, 0.0f, 1.0f
+            },
+            high_density_medium,
+            0.001f,
+            1.5f,
+            initial_seed,
+            0,
+            0
+        },
+
+        // 5. Ray interval begins before the sphere and ends
+        // inside it. A high-density event should occur within
+        // the clipped interval.
+        {
+            GPURay{
+                0.0f, 0.0f, -3.0f,
+                0.0f, 0.0f, 1.0f
+            },
+            high_density_medium,
+            0.001f,
+            2.5f,
+            initial_seed,
+            1,
+            1
+        },
+
+        // 6. Low density makes the sampled free-flight distance
+        // much larger than the sphere's available path length.
+        {
+            GPURay{
+                0.0f, 0.0f, -3.0f,
+                0.0f, 0.0f, 1.0f
+            },
+            low_density_medium,
+            0.001f,
+            100.0f,
+            initial_seed,
+            0,
+            1
+        },
+
+        // The ray passes through the center of the rotated and translated box.
+        {
+            GPURay{
+                4.0f, 0.0f, -3.0f,
+                0.0f, 0.0f, 1.0f
+            },
+            box_medium,
+            0.001f,
+            100.0f,
+            initial_seed,
+            1,
+            1
+        },
+
+        // The rotated sphere center is (0, 0, -1), then translated to (4, 0, -1).
+        {
+            GPURay{
+                4.0f, 0.0f, -4.0f,
+                0.0f, 0.0f, 1.0f
+            },
+            sphere_medium,
+            0.001f,
+            100.0f,
+            initial_seed,
+            1,
+            1
+        }
+    };
+
+    const int test_count = static_cast<int>(tests.size());
+
+    GPUMediumTestInput* device_tests = nullptr;
+    GPUPrimitive* device_boundary_primitives = nullptr;
+    GPUMediumTestResult* device_results = nullptr;
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_tests),
+            test_count * sizeof(GPUMediumTestInput)
+        ),
+        "Allocating medium test inputs"
+    );
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_boundary_primitives),
+            box_medium_scene.medium_boundary_primitives.size() *
+                sizeof(GPUPrimitive)
+        ),
+        "Allocating medium boundary primitives"
+    );
+
+    check_cuda(
+        cudaMemcpy(
+            device_boundary_primitives,
+            box_medium_scene.medium_boundary_primitives.data(),
+            box_medium_scene.medium_boundary_primitives.size() *
+                sizeof(GPUPrimitive),
+            cudaMemcpyHostToDevice
+        ),
+        "Copying medium boundary primitives"
+    );
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_results),
+            test_count * sizeof(GPUMediumTestResult)
+        ),
+        "Allocating medium test results"
+    );
+
+    check_cuda(
+        cudaMemcpy(
+            device_tests,
+            tests.data(),
+            test_count * sizeof(GPUMediumTestInput),
+            cudaMemcpyHostToDevice
+        ),
+        "Copying medium test inputs"
+    );
+
+    constexpr int threads_per_block = 32;
+
+    const int blocks =
+        (test_count + threads_per_block - 1) /
+        threads_per_block;
+
+    gpu_medium_test_kernel<<<blocks, threads_per_block>>>(
+        device_tests,
+        device_boundary_primitives,
+        static_cast<int>(
+            box_medium_scene.medium_boundary_primitives.size()
+        ),
+        device_results,
+        test_count
+    );
+
+    check_cuda(
+        cudaGetLastError(),
+        "Launching medium test kernel"
+    );
+
+    check_cuda(
+        cudaDeviceSynchronize(),
+        "Synchronizing medium test kernel"
+    );
+
+    std::vector<GPUMediumTestResult> results(test_count);
+
+    check_cuda(
+        cudaMemcpy(
+            results.data(),
+            device_results,
+            test_count * sizeof(GPUMediumTestResult),
+            cudaMemcpyDeviceToHost
+        ),
+        "Copying medium test results"
+    );
+
+    bool all_passed = true;
+
+    for (int i = 0; i < test_count; i++) {
+        const GPUMediumTestResult& result = results[i];
+        const GPUMediumTestInput& test = tests[i];
+
+        const bool hit_matches =
+            result.hit == test.expected_hit;
+
+        const bool medium_matches =
+            !test.expected_hit ||
+            result.is_medium == 1;
+
+        const bool material_matches =
+            !test.expected_hit ||
+            result.material_index == medium_material_index;
+
+        const bool seed_changed =
+            result.final_seed != test.seed;
+
+        const bool seed_matches =
+            static_cast<int>(seed_changed) ==
+            test.expected_seed_change;
+
+        const bool finite_t =
+            !test.expected_hit ||
+            std::isfinite(result.t);
+
+        const bool passed =
+            hit_matches &&
+            medium_matches &&
+            material_matches &&
+            seed_matches &&
+            finite_t;
+
+        if (!passed) {
+            all_passed = false;
+
+            std::cout
+                << "[FAIL] " << test_names[i]
+                << " | hit=" << result.hit
+                << " expected=" << test.expected_hit
+                << " | is_medium=" << result.is_medium
+                << " | material_index=" << result.material_index
+                << " | t=" << result.t
+                << " | seed_changed=" << seed_changed
+                << " expected=" << test.expected_seed_change
+                << '\n';
+        } else {
+            std::cout
+                << "[PASS] " << test_names[i]
+                << " | t=" << result.t
+                << '\n';
+        }
+    }
+
+    check_cuda(
+        cudaFree(device_tests),
+        "Freeing medium test inputs"
+    );
+
+    check_cuda(
+        cudaFree(device_boundary_primitives),
+        "Freeing medium boundary primitives"
+    );
+
+    check_cuda(
+        cudaFree(device_results),
+        "Freeing medium test results"
+    );
+
+    if (!all_passed) {
+        throw std::runtime_error(
+            "One or more GPU constant-medium tests failed."
+        );
+    }
+
+    std::cout << "All GPU constant-medium tests passed.\n";
+}
+
+void run_gpu_triangle_intersection_tests() {
+    // --------------------------------------------------
+    // 1. Construct two CPU triangles.
+    // --------------------------------------------------
+
+    auto material_a = make_shared<Lambertian>(
+        Color(0.05, 0.65, 0.25)
+    );
+
+    auto material_b = make_shared<Lambertian>(
+        Color(0.65, 0.15, 0.05)
+    );
+
+    Triangle triangle_a(
+        Point3(140, 60, 300),
+        Point3(220, 60, 300),
+        Point3(180, 140, 300),
+        material_a
+    );
+
+    Triangle triangle_b(
+        Point3(140, 60, 350),
+        Point3(220, 60, 350),
+        Point3(180, 140, 350),
+        material_b
+    );
+
+    const Triangle* cpu_triangles[] = {
+        &triangle_a,
+        &triangle_b
+    };
+
+    // --------------------------------------------------
+    // 2. Convert triangles to GPU primitives.
+    // --------------------------------------------------
+
+    std::vector<GPUPrimitive> host_primitives;
+
+    host_primitives.push_back(
+        convert_triangle_to_gpu(triangle_a, 0)
+    );
+
+    host_primitives.push_back(
+        convert_triangle_to_gpu(triangle_b, 1)
+    );
+
+    // --------------------------------------------------
+    // 3. Construct test rays.
+    // --------------------------------------------------
+
+    const std::vector<std::string> test_names = {
+        "Front-facing intersection",
+        "Back-face intersection",
+        "Triangle edge intersection",
+        "Outside-triangle miss",
+        "Parallel-ray miss",
+        "Closest hit between two triangles"
+    };
+
+    const std::vector<GPUTriangleTestInput> tests = {
+        // Front-facing:
+        {
+            GPURay{
+                180, 100, 200,
+                0, 0, 1
+            },
+            0.001f,
+            1000.0f,
+            1
+        },
+
+        // Back-face:
+        {
+            GPURay{
+                180, 100, 400,
+                0, 0, -1
+            },
+            0.001f,
+            1000.0f,
+            1
+        },
+
+        // Edge:
+        {
+            GPURay{
+                180, 60, 200,
+                0, 0, 1
+            },
+            0.001f,
+            1000.0f,
+            1
+        },
+
+        // Inside the triangle's bounding box,
+        // but outside the actual triangle.
+        {
+            GPURay{
+                145, 130, 200,
+                0, 0, 1
+            },
+            0.001f,
+            1000.0f,
+            1
+        },
+
+        // Parallel to the triangle's plane.
+        {
+            GPURay{
+                180, 100, 200,
+                1, 0, 0
+            },
+            0.001f,
+            1000.0f,
+            1
+        },
+
+        // Both triangles intersect the ray.
+        // Triangle A must be selected.
+        {
+            GPURay{
+                180, 100, 200,
+                0, 0, 1
+            },
+            0.001f,
+            1000.0f,
+            2
+        }
+    };
+
+    const int test_count = static_cast<int>(tests.size());
+
+    // --------------------------------------------------
+    // 4. Allocate GPU memory.
+    // --------------------------------------------------
+
+    GPUPrimitive* device_primitives = nullptr;
+    GPUTriangleTestInput* device_tests = nullptr;
+    GPUTriangleTestResult* device_results = nullptr;
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_primitives),
+            host_primitives.size() * sizeof(GPUPrimitive)
+        ),
+        "Allocating Triangle test primitives"
+    );
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_tests),
+            test_count * sizeof(GPUTriangleTestInput)
+        ),
+        "Allocating Triangle test inputs"
+    );
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_results),
+            test_count * sizeof(GPUTriangleTestResult)
+        ),
+        "Allocating Triangle test results"
+    );
+
+    // --------------------------------------------------
+    // 5. Copy test data to the GPU.
+    // --------------------------------------------------
+
+    check_cuda(
+        cudaMemcpy(
+            device_primitives,
+            host_primitives.data(),
+            host_primitives.size() * sizeof(GPUPrimitive),
+            cudaMemcpyHostToDevice
+        ),
+        "Copying Triangle test primitives"
+    );
+
+    check_cuda(
+        cudaMemcpy(
+            device_tests,
+            tests.data(),
+            test_count * sizeof(GPUTriangleTestInput),
+            cudaMemcpyHostToDevice
+        ),
+        "Copying Triangle test inputs"
+    );
+
+    // --------------------------------------------------
+    // 6. Execute GPU intersection tests.
+    // --------------------------------------------------
+
+    constexpr int threads_per_block = 32;
+
+    const int blocks =
+        (test_count + threads_per_block - 1) /
+        threads_per_block;
+
+    triangle_intersection_test_kernel<<<
+        blocks,
+        threads_per_block
+    >>>(
+        device_primitives,
+        device_tests,
+        device_results,
+        test_count
+    );
+
+    check_cuda(
+        cudaGetLastError(),
+        "Launching Triangle intersection test kernel"
+    );
+
+    check_cuda(
+        cudaDeviceSynchronize(),
+        "Executing Triangle intersection test kernel"
+    );
+
+    // --------------------------------------------------
+    // 7. Copy GPU results back to CPU.
+    // --------------------------------------------------
+
+    std::vector<GPUTriangleTestResult> gpu_results(
+        test_count
+    );
+
+    check_cuda(
+        cudaMemcpy(
+            gpu_results.data(),
+            device_results,
+            test_count * sizeof(GPUTriangleTestResult),
+            cudaMemcpyDeviceToHost
+        ),
+        "Copying Triangle intersection results"
+    );
+
+    // --------------------------------------------------
+    // 8. Compare GPU results against CPU intersections.
+    // --------------------------------------------------
+
+    constexpr double tolerance = 1e-4;
+
+    int hit_mismatches = 0;
+    int primitive_mismatches = 0;
+    int distance_mismatches = 0;
+    int position_mismatches = 0;
+    int normal_mismatches = 0;
+
+    std::cout
+        << "\n========================================\n"
+        << "CPU / GPU TRIANGLE INTERSECTION TEST\n"
+        << "========================================\n";
+
+    for (int i = 0; i < test_count; i++) {
+        const GPUTriangleTestInput& test = tests[i];
+        const GPUTriangleTestResult& gpu = gpu_results[i];
+
+        Point3 origin(
+            test.ray.origin_x,
+            test.ray.origin_y,
+            test.ray.origin_z
+        );
+
+        Vec3 direction(
+            test.ray.direction_x,
+            test.ray.direction_y,
+            test.ray.direction_z
+        );
+
+        Ray cpu_ray(origin, direction);
+
+        bool cpu_hit = false;
+        int cpu_primitive_index = -1;
+
+        real cpu_closest_t = test.t_max;
+
+        HitRecord cpu_record;
+
+        for (int j = 0; j < test.primitive_count; j++) {
+            HitRecord candidate_record;
+
+            if (
+                cpu_triangles[j]->hit(
+                    cpu_ray,
+                    Interval(test.t_min, cpu_closest_t),
+                    candidate_record
+                )
+            ) {
+                cpu_hit = true;
+                cpu_closest_t = candidate_record.t;
+                cpu_primitive_index = j;
+                cpu_record = candidate_record;
+            }
+        }
+
+        bool test_failed = false;
+
+        if (static_cast<int>(cpu_hit) != gpu.hit) {
+            hit_mismatches++;
+            test_failed = true;
+        }
+
+        if (cpu_hit && gpu.hit) {
+            if (cpu_primitive_index != gpu.primitive_index) {
+                primitive_mismatches++;
+                test_failed = true;
+            }
+
+            if (
+                std::fabs(
+                    static_cast<double>(cpu_closest_t) - gpu.t
+                ) > tolerance
+            ) {
+                distance_mismatches++;
+                test_failed = true;
+            }
+
+            if (
+                std::fabs(
+                    static_cast<double>(cpu_record.p.x()) -
+                    gpu.position_x
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.p.y()) -
+                    gpu.position_y
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.p.z()) -
+                    gpu.position_z
+                ) > tolerance
+            ) {
+                position_mismatches++;
+                test_failed = true;
+            }
+
+            if (
+                std::fabs(
+                    static_cast<double>(cpu_record.normal.x()) -
+                    gpu.normal_x
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.normal.y()) -
+                    gpu.normal_y
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.normal.z()) -
+                    gpu.normal_z
+                ) > tolerance
+            ) {
+                normal_mismatches++;
+                test_failed = true;
+            }
+        }
+
+        std::cout
+            << (test_failed ? "[FAIL] " : "[PASS] ")
+            << test_names[i]
+            << '\n';
+
+        if (test_failed) {
+            std::cout
+                << "  CPU hit: " << cpu_hit
+                << "\n  GPU hit: " << gpu.hit
+                << "\n  CPU primitive: "
+                << cpu_primitive_index
+                << "\n  GPU primitive: "
+                << gpu.primitive_index
+                << "\n  CPU t: " << cpu_closest_t
+                << "\n  GPU t: " << gpu.t
+                << '\n';
+        }
+    }
+
+    // --------------------------------------------------
+    // 9. Print comparison summary.
+    // --------------------------------------------------
+
+    const int total_mismatches =
+        hit_mismatches +
+        primitive_mismatches +
+        distance_mismatches +
+        position_mismatches +
+        normal_mismatches;
+
+    std::cout
+        << "\nHit/miss mismatches: " << hit_mismatches
+        << "\nPrimitive mismatches: " << primitive_mismatches
+        << "\nDistance mismatches: " << distance_mismatches
+        << "\nPosition mismatches: " << position_mismatches
+        << "\nNormal mismatches: " << normal_mismatches
+        << "\nTotal mismatches: "
+        << total_mismatches << " / " << test_count
+        << '\n';
+
+    // --------------------------------------------------
+    // 10. Release GPU memory.
+    // --------------------------------------------------
+
+    check_cuda(
+        cudaFree(device_primitives),
+        "Freeing Triangle test primitives"
+    );
+
+    check_cuda(
+        cudaFree(device_tests),
+        "Freeing Triangle test inputs"
+    );
+
+    check_cuda(
+        cudaFree(device_results),
+        "Freeing Triangle test results"
+    );
+
+    if (total_mismatches != 0) {
+        throw std::runtime_error(
+            "CPU/GPU Triangle intersection tests failed."
         );
     }
 }
@@ -3002,6 +4330,370 @@ void run_gpu_cone_bvh_intersection_tests() {
     if (total_mismatches != 0) {
         throw std::runtime_error(
             "CPU/GPU Cone BVH intersection tests failed."
+        );
+    }
+}
+
+void run_gpu_triangle_bvh_intersection_tests() {
+    // --------------------------------------------------
+    // 1. Construct an isolated CPU Triangle scene.
+    // --------------------------------------------------
+
+    auto triangle_material = make_shared<Lambertian>(
+        Color(0.05, 0.65, 0.25)
+    );
+
+    auto triangle = make_shared<Triangle>(
+        Point3(140, 60, 300),
+        Point3(220, 60, 300),
+        Point3(180, 140, 300),
+        triangle_material
+    );
+
+    HittableList triangle_world;
+    triangle_world.add(triangle);
+
+    // --------------------------------------------------
+    // 2. Build a GPU BVH containing the Triangle.
+    // --------------------------------------------------
+
+    GPUScene host_scene = build_gpu_scene_from_list(
+        triangle_world
+    );
+
+    if (host_scene.primitives.size() != 1) {
+        throw std::runtime_error(
+            "Expected exactly one Triangle in the isolated BVH test scene."
+        );
+    }
+
+    GPUDeviceScene device_scene = upload_gpu_scene(host_scene);
+
+    // --------------------------------------------------
+    // 3. Construct targeted rays.
+    // --------------------------------------------------
+
+    const std::vector<std::string> test_names = {
+        "Front-facing intersection through BVH",
+        "Back-face intersection through BVH",
+        "Triangle edge intersection through BVH",
+        "Outside-triangle miss through BVH",
+        "Parallel-ray miss through BVH"
+    };
+
+    const std::vector<GPUTriangleTestInput> tests = {
+        // Front-facing:
+        {
+            GPURay{
+                180, 100, 200,
+                0, 0, 1
+            },
+            0.001f,
+            1000.0f,
+            1
+        },
+
+        // Back-face:
+        {
+            GPURay{
+                180, 100, 400,
+                0, 0, -1
+            },
+            0.001f,
+            1000.0f,
+            1
+        },
+
+        // Edge:
+        {
+            GPURay{
+                180, 60, 200,
+                0, 0, 1
+            },
+            0.001f,
+            1000.0f,
+            1
+        },
+
+        // Within the bounding box, outside the triangle.
+        {
+            GPURay{
+                145, 130, 200,
+                0, 0, 1
+            },
+            0.001f,
+            1000.0f,
+            1
+        },
+
+        // Parallel to the triangle's plane.
+        {
+            GPURay{
+                180, 100, 200,
+                1, 0, 0
+            },
+            0.001f,
+            1000.0f,
+            1
+        }
+    };
+
+    const int test_count = static_cast<int>(tests.size());
+
+    // --------------------------------------------------
+    // 4. Allocate GPU test memory.
+    // --------------------------------------------------
+
+    GPUTriangleTestInput* device_tests = nullptr;
+    GPUTraversalResult* device_results = nullptr;
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_tests),
+            test_count * sizeof(GPUTriangleTestInput)
+        ),
+        "Allocating Triangle BVH test inputs"
+    );
+
+    check_cuda(
+        cudaMalloc(
+            reinterpret_cast<void**>(&device_results),
+            test_count * sizeof(GPUTraversalResult)
+        ),
+        "Allocating Triangle BVH test results"
+    );
+
+    // --------------------------------------------------
+    // 5. Copy test inputs to GPU.
+    // --------------------------------------------------
+
+    check_cuda(
+        cudaMemcpy(
+            device_tests,
+            tests.data(),
+            test_count * sizeof(GPUTriangleTestInput),
+            cudaMemcpyHostToDevice
+        ),
+        "Copying Triangle BVH test inputs"
+    );
+
+    // --------------------------------------------------
+    // 6. Execute GPU BVH tests.
+    // --------------------------------------------------
+
+    constexpr int threads_per_block = 32;
+
+    const int blocks =
+        (test_count + threads_per_block - 1) /
+        threads_per_block;
+
+    triangle_bvh_intersection_test_kernel<<<
+        blocks,
+        threads_per_block
+    >>>(
+        device_scene.bvh_nodes,
+        device_scene.primitives,
+        static_cast<int>(device_scene.bvh_node_count),
+        static_cast<int>(device_scene.primitive_count),
+        device_tests,
+        device_results,
+        test_count
+    );
+
+    check_cuda(
+        cudaGetLastError(),
+        "Launching Triangle BVH intersection tests"
+    );
+
+    check_cuda(
+        cudaDeviceSynchronize(),
+        "Executing Triangle BVH intersection tests"
+    );
+
+    // --------------------------------------------------
+    // 7. Copy results back to CPU.
+    // --------------------------------------------------
+
+    std::vector<GPUTraversalResult> gpu_results(test_count);
+
+    check_cuda(
+        cudaMemcpy(
+            gpu_results.data(),
+            device_results,
+            test_count * sizeof(GPUTraversalResult),
+            cudaMemcpyDeviceToHost
+        ),
+        "Copying Triangle BVH test results"
+    );
+
+    // --------------------------------------------------
+    // 8. Compare BVH results against CPU intersections.
+    // --------------------------------------------------
+
+    constexpr double tolerance = 1e-4;
+
+    int hit_mismatches = 0;
+    int primitive_mismatches = 0;
+    int distance_mismatches = 0;
+    int position_mismatches = 0;
+    int normal_mismatches = 0;
+    int stack_overflows = 0;
+
+    std::cout
+        << "\n========================================\n"
+        << "CPU / GPU TRIANGLE BVH INTERSECTION TEST\n"
+        << "========================================\n";
+
+    for (int i = 0; i < test_count; i++) {
+        const GPUTriangleTestInput& test = tests[i];
+        const GPUTraversalResult& gpu = gpu_results[i];
+
+        Point3 origin(
+            test.ray.origin_x,
+            test.ray.origin_y,
+            test.ray.origin_z
+        );
+
+        Vec3 direction(
+            test.ray.direction_x,
+            test.ray.direction_y,
+            test.ray.direction_z
+        );
+
+        Ray cpu_ray(origin, direction);
+
+        HitRecord cpu_record;
+
+        const bool cpu_hit = triangle_world.hit(
+            cpu_ray,
+            Interval(test.t_min, test.t_max),
+            cpu_record
+        );
+
+        bool test_failed = false;
+
+        if (static_cast<int>(cpu_hit) != gpu.hit) {
+            hit_mismatches++;
+            test_failed = true;
+        }
+
+        if (gpu.stack_overflow) {
+            stack_overflows++;
+            test_failed = true;
+        }
+
+        if (cpu_hit && gpu.hit) {
+            if (gpu.primitive_index < 0) {
+                primitive_mismatches++;
+                test_failed = true;
+            }
+
+            if (
+                std::fabs(
+                    static_cast<double>(cpu_record.t) - gpu.t
+                ) > tolerance
+            ) {
+                distance_mismatches++;
+                test_failed = true;
+            }
+
+            if (
+                std::fabs(
+                    static_cast<double>(cpu_record.p.x()) -
+                    gpu.position_x
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.p.y()) -
+                    gpu.position_y
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.p.z()) -
+                    gpu.position_z
+                ) > tolerance
+            ) {
+                position_mismatches++;
+                test_failed = true;
+            }
+
+            if (
+                std::fabs(
+                    static_cast<double>(cpu_record.normal.x()) -
+                    gpu.normal_x
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.normal.y()) -
+                    gpu.normal_y
+                ) > tolerance ||
+                std::fabs(
+                    static_cast<double>(cpu_record.normal.z()) -
+                    gpu.normal_z
+                ) > tolerance
+            ) {
+                normal_mismatches++;
+                test_failed = true;
+            }
+        }
+
+        std::cout
+            << (test_failed ? "[FAIL] " : "[PASS] ")
+            << test_names[i]
+            << '\n';
+
+        if (test_failed) {
+            std::cout
+                << "  CPU hit: " << cpu_hit
+                << "\n  GPU hit: " << gpu.hit
+                << "\n  GPU primitive: " << gpu.primitive_index
+                << "\n  CPU t: "
+                << (cpu_hit ? cpu_record.t : -1.0)
+                << "\n  GPU t: " << gpu.t
+                << "\n  Stack overflow: " << gpu.stack_overflow
+                << '\n';
+        }
+    }
+
+    // --------------------------------------------------
+    // 9. Print comparison summary.
+    // --------------------------------------------------
+
+    const int total_mismatches =
+        hit_mismatches +
+        primitive_mismatches +
+        distance_mismatches +
+        position_mismatches +
+        normal_mismatches +
+        stack_overflows;
+
+    std::cout
+        << "\nHit/miss mismatches: " << hit_mismatches
+        << "\nPrimitive mismatches: " << primitive_mismatches
+        << "\nDistance mismatches: " << distance_mismatches
+        << "\nPosition mismatches: " << position_mismatches
+        << "\nNormal mismatches: " << normal_mismatches
+        << "\nBVH stack overflows: " << stack_overflows
+        << "\nTotal mismatches: "
+        << total_mismatches << " / " << test_count
+        << '\n';
+
+    // --------------------------------------------------
+    // 10. Release GPU resources.
+    // --------------------------------------------------
+
+    check_cuda(
+        cudaFree(device_tests),
+        "Freeing Triangle BVH test inputs"
+    );
+
+    check_cuda(
+        cudaFree(device_results),
+        "Freeing Triangle BVH test results"
+    );
+
+    free_gpu_scene(device_scene);
+
+    if (total_mismatches != 0) {
+        throw std::runtime_error(
+            "CPU/GPU Triangle BVH intersection tests failed."
         );
     }
 }
@@ -3873,12 +5565,365 @@ void run_gpu_quadric_intersection_tests() {
     );
 }
 
-int main() {
+void run_constant_medium_render_comparison() {
+    constexpr int image_width = 128;
+    constexpr int image_height = 128;
+    constexpr int pixel_count = image_width * image_height;
+
+    constexpr int samples_per_pixel = 256;
+    constexpr int max_bounces = 8;
+
     GPUDeviceScene device_scene{};
     GPUColor* device_pixels = nullptr;
     float* cpu_pixels = nullptr;
 
     try {
+        std::cout
+            << "\n========================================\n"
+            << "CONSTANT MEDIUM CPU / GPU COMPARISON\n"
+            << "========================================\n";
+
+        auto white = make_shared<Lambertian>(
+            Color(0.73, 0.73, 0.73)
+        );
+
+        auto light = make_shared<DiffuseLight>(
+            Color(20, 20, 20)
+        );
+
+        HittableList world;
+        HittableList lights;
+
+        // --------------------------------------------------
+        // 1. Add the spherical medium.
+        // --------------------------------------------------
+
+        auto boundary = make_shared<Sphere>(
+            Point3(0, 0, 0),
+            2.0,
+            white
+        );
+
+        world.add(make_shared<ConstantMedium>(
+            boundary,
+            0.8,
+            Color(0.9, 0.95, 1.0)
+        ));
+
+        // --------------------------------------------------
+        // 2. Add an area light behind the medium.
+        // --------------------------------------------------
+
+        const Point3 light_corner(-3, 3, 4);
+        const Vec3 light_u(6, 0, 0);
+        const Vec3 light_v(0, -6, 0);
+
+        world.add(make_shared<Quad>(
+            light_corner,
+            light_u,
+            light_v,
+            light
+        ));
+
+        shared_ptr<Material> empty_material;
+
+        lights.add(make_shared<Quad>(
+            light_corner,
+            light_u,
+            light_v,
+            empty_material
+        ));
+
+        // --------------------------------------------------
+        // 3. Configure the CPU camera.
+        // --------------------------------------------------
+
+        Camera camera;
+
+        camera.config.aspect_ratio = 1.0;
+        camera.config.image_width = image_width;
+        camera.config.samples_per_pixel = samples_per_pixel;
+        camera.config.max_ray_bounces = max_bounces;
+
+        camera.config.background = Color(0, 0, 0);
+
+        camera.config.vfov = 40;
+
+        camera.config.lookfrom = Point3(0, 0, -8);
+        camera.config.lookat = Point3(0, 0, 0);
+        camera.config.vup = Vec3(0, 1, 0);
+
+        camera.config.defocus_angle = 0;
+
+        camera.initialize();
+
+        // --------------------------------------------------
+        // 4. Build and upload the GPU scene.
+        // --------------------------------------------------
+
+        GPUScene host_scene =
+            build_gpu_scene_from_list(world);
+
+        if (host_scene.primitives.size() != 1 ||
+            host_scene.media.size() != 1) {
+            throw std::runtime_error(
+                "Medium test scene should contain one light "
+                "primitive and one medium."
+            );
+        }
+
+        device_scene = upload_gpu_scene(host_scene);
+
+        GPUCamera gpu_camera =
+            build_gpu_camera(camera);
+
+        std::cout
+            << "GPU primitives: "
+            << host_scene.primitives.size() << '\n'
+            << "GPU media: "
+            << host_scene.media.size() << '\n';
+
+        // --------------------------------------------------
+        // 5. Render the CPU reference.
+        // --------------------------------------------------
+
+        std::cout << "\nRendering CPU medium reference...\n";
+
+        camera.render_initialized(world, lights);
+
+        int cpu_width = 0;
+        int cpu_height = 0;
+        int cpu_channels = 0;
+
+        cpu_pixels = stbi_loadf(
+            "cool.hdr",
+            &cpu_width,
+            &cpu_height,
+            &cpu_channels,
+            3
+        );
+
+        if (cpu_pixels == nullptr) {
+            throw std::runtime_error(
+                "Could not load CPU medium HDR output."
+            );
+        }
+
+        if (cpu_width != image_width ||
+            cpu_height != image_height) {
+            throw std::runtime_error(
+                "CPU medium HDR dimensions are incorrect."
+            );
+        }
+
+        // --------------------------------------------------
+        // 6. Render the GPU image.
+        // --------------------------------------------------
+
+        std::cout << "\nRendering GPU medium comparison...\n";
+
+        check_cuda(
+            cudaMalloc(
+                reinterpret_cast<void**>(&device_pixels),
+                pixel_count * sizeof(GPUColor)
+            ),
+            "Allocating medium comparison pixels"
+        );
+
+        std::vector<GPUColor> gpu_pixels(pixel_count);
+
+        render_gpu_scene(
+            gpu_camera,
+            device_scene,
+            device_pixels,
+            pixel_count
+        );
+
+        check_cuda(
+            cudaMemcpy(
+                gpu_pixels.data(),
+                device_pixels,
+                pixel_count * sizeof(GPUColor),
+                cudaMemcpyDeviceToHost
+            ),
+            "Copying medium comparison pixels"
+        );
+
+        // --------------------------------------------------
+        // 7. Compare CPU and GPU images.
+        // --------------------------------------------------
+
+        double cpu_sum[3] = {0.0, 0.0, 0.0};
+        double gpu_sum[3] = {0.0, 0.0, 0.0};
+
+        double absolute_error_sum = 0.0;
+        double squared_error_sum = 0.0;
+        double max_absolute_error = 0.0;
+
+        int invalid_pixels = 0;
+
+        for (int i = 0; i < pixel_count; i++) {
+            const float* cpu = &cpu_pixels[i * 3];
+
+            const GPUColor& gpu = gpu_pixels[i];
+
+            const float gpu_channels[3] = {
+                gpu.r,
+                gpu.g,
+                gpu.b
+            };
+
+            bool valid = true;
+
+            for (int channel = 0; channel < 3; channel++) {
+                if (!std::isfinite(cpu[channel]) ||
+                    !std::isfinite(gpu_channels[channel])) {
+                    valid = false;
+                    break;
+                }
+            }
+
+            if (!valid) {
+                invalid_pixels++;
+                continue;
+            }
+
+            for (int channel = 0; channel < 3; channel++) {
+                const double difference = std::fabs(
+                    static_cast<double>(cpu[channel]) -
+                    gpu_channels[channel]
+                );
+
+                cpu_sum[channel] += cpu[channel];
+                gpu_sum[channel] += gpu_channels[channel];
+
+                absolute_error_sum += difference;
+                squared_error_sum += difference * difference;
+
+                max_absolute_error =
+                    std::max(max_absolute_error, difference);
+            }
+        }
+
+        const int valid_pixels =
+            pixel_count - invalid_pixels;
+
+        if (valid_pixels == 0) {
+            throw std::runtime_error(
+                "Medium comparison produced no valid pixels."
+            );
+        }
+
+        const int valid_channel_count = valid_pixels * 3;
+
+        std::cout << std::fixed << std::setprecision(6);
+
+        std::cout << "\nMedium comparison results:\n";
+
+        std::cout
+            << "Resolution: "
+            << image_width << " x " << image_height << '\n';
+
+        std::cout
+            << "Samples per pixel: "
+            << samples_per_pixel << '\n';
+
+        std::cout << "\nAverage RGB:\n";
+
+        std::cout
+            << "CPU: "
+            << cpu_sum[0] / valid_pixels << ", "
+            << cpu_sum[1] / valid_pixels << ", "
+            << cpu_sum[2] / valid_pixels << '\n';
+
+        std::cout
+            << "GPU: "
+            << gpu_sum[0] / valid_pixels << ", "
+            << gpu_sum[1] / valid_pixels << ", "
+            << gpu_sum[2] / valid_pixels << '\n';
+
+        std::cout << "\nImage-wide error:\n";
+
+        std::cout
+            << "Mean absolute error: "
+            << absolute_error_sum / valid_channel_count << '\n';
+
+        std::cout
+            << "Root mean squared error: "
+            << std::sqrt(
+                squared_error_sum / valid_channel_count
+            ) << '\n';
+
+        std::cout
+            << "Maximum absolute error: "
+            << max_absolute_error << '\n';
+
+        std::cout
+            << "Invalid pixels: "
+            << invalid_pixels << '\n';
+
+        std::cout
+            << "Valid pixels: "
+            << valid_pixels << " / " << pixel_count << '\n';
+
+        std::cout
+            << "\nConstant-medium comparison completed.\n";
+
+        // --------------------------------------------------
+        // 8. Release resources.
+        // --------------------------------------------------
+
+        stbi_image_free(cpu_pixels);
+        cpu_pixels = nullptr;
+
+        check_cuda(
+            cudaFree(device_pixels),
+            "Freeing medium comparison pixels"
+        );
+
+        device_pixels = nullptr;
+
+        free_gpu_scene(device_scene);
+    }
+    catch (...) {
+        if (cpu_pixels != nullptr) {
+            stbi_image_free(cpu_pixels);
+        }
+
+        if (device_pixels != nullptr) {
+            cudaFree(device_pixels);
+        }
+
+        free_gpu_scene(device_scene);
+
+        throw;
+    }
+}
+
+int main(int argc, char* argv[]) {
+    if (
+        argc > 2 ||
+        (argc == 2 && std::string(argv[1]) != "--medium-only")
+    ) {
+        std::cerr
+            << "Usage: gpu_cpu_path_tracing_comparison_test "
+            << "[--medium-only]\n";
+        return 2;
+    }
+
+    GPUDeviceScene device_scene{};
+    GPUColor* device_pixels = nullptr;
+    float* cpu_pixels = nullptr;
+
+    try {
+        run_gpu_scene_graph_conversion_tests();
+
+        if (argc == 2) {
+            run_gpu_medium_tests();
+            run_constant_medium_render_comparison();
+            return 0;
+        }
+
         constexpr int image_width = 256;
         constexpr int image_height = 256;
         constexpr int pixel_count = image_width * image_height;
@@ -4072,16 +6117,15 @@ int main() {
         GPUScene host_scene =
             build_gpu_scene_from_list(world);
 
-        if (host_scene.primitives.size() != 13) {
+       if (host_scene.primitives.size() != 13) {
             throw std::runtime_error(
-                "Expected exactly nine GPU primitives: "
-                "one Cone, six Quads, and two Spheres."
+                "Expected exactly thirteen GPU primitives."
             );
         }
 
-        if (host_scene.light_indices.size() != 1) {
+        if (!host_scene.media.empty()) {
             throw std::runtime_error(
-                "Expected exactly one GPU light."
+                "Cornell baseline should not contain constant media."
             );
         }
 
@@ -4152,6 +6196,14 @@ int main() {
         std::cout << "\nTesting CPU/GPU sphere intersections...\n";
 
         run_gpu_sphere_intersection_tests();
+
+        std::cout << "\nTesting GPU constant-medium intersections...\n";
+
+        run_gpu_medium_tests();
+
+        std::cout << "\nTesting CPU/GPU Triangle intersections...\n";
+
+        run_gpu_triangle_intersection_tests();
         
         std::cout << "\nTesting CPU/GPU Cone intersections...\n";
 
@@ -4160,6 +6212,10 @@ int main() {
         std::cout << "\nTesting CPU/GPU Cone BVH intersections...\n";
 
         run_gpu_cone_bvh_intersection_tests();
+
+        std::cout << "\nTesting CPU/GPU Triangle BVH intersections...\n";
+
+        run_gpu_triangle_bvh_intersection_tests();
 
         std::cout << "\nTesting CPU/GPU Torus BVH intersections...\n";
 
@@ -4401,6 +6457,8 @@ int main() {
         std::cout
             << "\nComparison completed. "
             << "CPU and GPU use independent random streams.\n";
+        
+        run_constant_medium_render_comparison();
 
         // --------------------------------------------------
         // 7. Release resources.

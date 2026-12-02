@@ -148,7 +148,7 @@ struct GPUHittablePdf {
     float origin_z;
 };
 
-__device__ inline float gpu_quad_pdf_value(
+__device__ inline float gpu_quad_pdf_value_local(
     const GPUPrimitive& primitive,
     const GPUHittablePdf& pdf,
     float direction_x,
@@ -296,7 +296,39 @@ __device__ inline float gpu_quad_pdf_value(
     return distance_squared / (cosine * area);
 }
 
-__device__ inline void gpu_quad_pdf_generate(
+__device__ inline float gpu_quad_pdf_value(
+    const GPUPrimitive& primitive,
+    const GPUHittablePdf& pdf,
+    float direction_x,
+    float direction_y,
+    float direction_z
+) {
+    const GPURay local_ray = gpu_primitive_to_local_ray(
+        primitive,
+        GPURay{
+            pdf.origin_x,
+            pdf.origin_y,
+            pdf.origin_z,
+            direction_x,
+            direction_y,
+            direction_z
+        }
+    );
+
+    return gpu_quad_pdf_value_local(
+        primitive,
+        GPUHittablePdf{
+            local_ray.origin_x,
+            local_ray.origin_y,
+            local_ray.origin_z
+        },
+        local_ray.direction_x,
+        local_ray.direction_y,
+        local_ray.direction_z
+    );
+}
+
+__device__ inline void gpu_quad_pdf_generate_local(
     const GPUPrimitive& primitive,
     const GPUHittablePdf& pdf,
     unsigned int& seed,
@@ -324,6 +356,59 @@ __device__ inline void gpu_quad_pdf_generate(
         r2 * primitive.parameters[8];
 
     // Return the direction from the sampling origin.
+    direction_x = point_x - pdf.origin_x;
+    direction_y = point_y - pdf.origin_y;
+    direction_z = point_z - pdf.origin_z;
+}
+
+__device__ inline void gpu_quad_pdf_generate(
+    const GPUPrimitive& primitive,
+    const GPUHittablePdf& pdf,
+    unsigned int& seed,
+    float& direction_x,
+    float& direction_y,
+    float& direction_z
+) {
+    const GPURay local_ray = gpu_primitive_to_local_ray(
+        primitive,
+        GPURay{
+            pdf.origin_x,
+            pdf.origin_y,
+            pdf.origin_z,
+            0.0f,
+            0.0f,
+            0.0f
+        }
+    );
+
+    float local_direction_x;
+    float local_direction_y;
+    float local_direction_z;
+
+    gpu_quad_pdf_generate_local(
+        primitive,
+        GPUHittablePdf{
+            local_ray.origin_x,
+            local_ray.origin_y,
+            local_ray.origin_z
+        },
+        seed,
+        local_direction_x,
+        local_direction_y,
+        local_direction_z
+    );
+
+    float point_x = local_ray.origin_x + local_direction_x;
+    float point_y = local_ray.origin_y + local_direction_y;
+    float point_z = local_ray.origin_z + local_direction_z;
+
+    gpu_primitive_point_to_world(
+        primitive,
+        point_x,
+        point_y,
+        point_z
+    );
+
     direction_x = point_x - pdf.origin_x;
     direction_y = point_y - pdf.origin_y;
     direction_z = point_z - pdf.origin_z;
