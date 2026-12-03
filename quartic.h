@@ -328,6 +328,28 @@ class Torus : public Quartic {
 
             return true;
         }
+
+        bool clipping_check(const Point3& p, real) const override {
+            const Point3 local_p = p - center;
+            const real x = local_p.x();
+            const real y = local_p.y();
+            const real z = local_p.z();
+            const real sum_sq = x * x + y * y + z * z;
+            const real ring_term =
+                sum_sq + major_radius * major_radius -
+                minor_radius * minor_radius;
+            const real tube_term =
+                4.0 * major_radius * major_radius *
+                (x * x + z * z);
+            const real residual =
+                ring_term * ring_term - tube_term;
+            const real residual_scale =
+                std::abs(ring_term * ring_term) +
+                std::abs(tube_term);
+
+            return std::abs(residual) <=
+                real(1e-8) * std::max(real(1.0), residual_scale);
+        }
         
         Vec3 compute_normal(const Point3& p) const override {
             Point3 local_p = p - center;
@@ -389,6 +411,98 @@ class BohemianDome : public Quartic {
     private:
         Point3 center;
         real radius;
+
+        bool hit_center_line(
+            const Ray& r,
+            Interval ray_t,
+            HitRecord& rec,
+            bool& handled
+        ) const {
+            handled = false;
+
+            const Point3 offset = r.origin() - center;
+            const Vec3 direction = r.direction();
+            const real direction_length_squared =
+                direction.length_squared();
+
+            if (direction_length_squared == 0.0) {
+                handled = true;
+                return false;
+            }
+
+            const real center_t =
+                -dot(offset, direction) /
+                direction_length_squared;
+            const Vec3 closest_point =
+                offset + center_t * direction;
+            const real line_tolerance_squared =
+                real(1e-20) *
+                std::max(real(1.0), offset.length_squared());
+
+            if (closest_point.length_squared() >
+                line_tolerance_squared) {
+                return false;
+            }
+
+            handled = true;
+
+            const real quartic_term =
+                direction_length_squared * direction_length_squared -
+                4.0 * direction.x() * direction.x() *
+                    direction.z() * direction.z();
+
+            if (direction.y() == 0.0 &&
+                std::abs(quartic_term) <=
+                    real(1e-14) *
+                    direction_length_squared *
+                    direction_length_squared) {
+                return false;
+            }
+
+            if (quartic_term <= 0.0) return false;
+
+            const real offset_t =
+                2.0 * radius * std::abs(direction.y()) /
+                std::sqrt(quartic_term);
+            real roots[3] = {
+                center_t,
+                center_t - offset_t,
+                center_t + offset_t
+            };
+
+            for (int i = 0; i < 3; ++i) {
+                for (int j = i + 1; j < 3; ++j) {
+                    if (roots[j] < roots[i]) {
+                        std::swap(roots[i], roots[j]);
+                    }
+                }
+            }
+
+            for (const real root : roots) {
+                if (root <= real(0.0001) ||
+                    !ray_t.surrounds(root)) {
+                    continue;
+                }
+
+                const Point3 p = r.at(root);
+                const Point3 local_p = p - center;
+                const real clipping_radius = radius * real(1.001);
+
+                if (std::abs(local_p.x()) > clipping_radius ||
+                    std::abs(local_p.z()) > clipping_radius ||
+                    std::abs(local_p.y()) > 2.0 * clipping_radius) {
+                    continue;
+                }
+
+                rec.t = root;
+                rec.p = p;
+                rec.set_face_normal(r, compute_normal(p));
+                rec.mat = mat;
+                return true;
+            }
+
+            return false;
+        }
 
         int solve_quartic(real a, real b, real c, real d, real e, std::vector<real>& roots) const override {
             return solve_polynomial_degree_4(a, b, c, d, e, roots);
@@ -487,6 +601,27 @@ class BohemianDome : public Quartic {
 
         real get_radius() const {
             return radius;
+        }
+
+        bool hit(
+            const Ray& r,
+            Interval ray_t,
+            HitRecord& rec
+        ) const override {
+            bool handled_center_line = false;
+
+            const bool center_line_hit = hit_center_line(
+                r,
+                ray_t,
+                rec,
+                handled_center_line
+            );
+
+            if (handled_center_line) {
+                return center_line_hit;
+            }
+
+            return Quartic::hit(r, ray_t, rec);
         }
 };
 
@@ -799,6 +934,89 @@ class RomanSurface : public Quartic {
         real scale;
         real shape_mu;
 
+        bool hit_center_line(
+            const Ray& r,
+            Interval ray_t,
+            HitRecord& rec,
+            bool& handled
+        ) const {
+            handled = false;
+
+            const Point3 local_origin =
+                (r.origin() - center) / scale;
+            const Vec3 local_direction =
+                r.direction() / scale;
+            const real direction_length_squared =
+                local_direction.length_squared();
+
+            if (direction_length_squared == 0.0) {
+                handled = true;
+                return false;
+            }
+
+            const real center_t =
+                -dot(local_origin, local_direction) /
+                direction_length_squared;
+            const Vec3 closest_point =
+                local_origin + center_t * local_direction;
+            const real line_tolerance_squared =
+                real(1e-20) *
+                std::max(real(1.0), local_origin.length_squared());
+
+            if (closest_point.length_squared() >
+                line_tolerance_squared) {
+                return false;
+            }
+
+            handled = true;
+
+            const real dx = local_direction.x();
+            const real dy = local_direction.y();
+            const real dz = local_direction.z();
+            const real quartic_term =
+                dx * dx * dy * dy +
+                dy * dy * dz * dz +
+                dz * dz * dx * dx;
+
+            if (quartic_term == 0.0) {
+                return false;
+            }
+
+            const real cubic_term = dx * dy * dz;
+            real roots[2] = {
+                center_t,
+                center_t + shape_mu * cubic_term / quartic_term
+            };
+
+            if (roots[1] < roots[0]) {
+                std::swap(roots[0], roots[1]);
+            }
+
+            for (const real root : roots) {
+                if (root <= real(0.0001) ||
+                    !ray_t.surrounds(root)) {
+                    continue;
+                }
+
+                const Point3 p = r.at(root);
+                const Point3 local_p = (p - center) / scale;
+
+                if (std::abs(local_p.x()) > real(1.05) ||
+                    std::abs(local_p.y()) > real(1.05) ||
+                    std::abs(local_p.z()) > real(1.05)) {
+                    continue;
+                }
+
+                rec.t = root;
+                rec.p = p;
+                rec.set_face_normal(r, compute_normal(p));
+                rec.mat = mat;
+                return true;
+            }
+
+            return false;
+        }
+
         int solve_quartic(
             real a,
             real b,
@@ -947,6 +1165,27 @@ class RomanSurface : public Quartic {
 
         real get_shape_mu() const {
             return shape_mu;
+        }
+
+        bool hit(
+            const Ray& r,
+            Interval ray_t,
+            HitRecord& rec
+        ) const override {
+            bool handled_center_line = false;
+
+            const bool center_line_hit = hit_center_line(
+                r,
+                ray_t,
+                rec,
+                handled_center_line
+            );
+
+            if (handled_center_line) {
+                return center_line_hit;
+            }
+
+            return Quartic::hit(r, ray_t, rec);
         }
 };
 

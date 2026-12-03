@@ -50,12 +50,18 @@ void render_scene(
         scene.medium_boundary_primitives,
         scene.materials,
         scene.light_indices,
+        scene.textures,
+        scene.texture_pixels,
+        scene.perlin_data,
         static_cast<int>(scene.bvh_node_count),
         static_cast<int>(scene.primitive_count),
         static_cast<int>(scene.medium_count),
         static_cast<int>(scene.medium_boundary_primitive_count),
         static_cast<int>(scene.material_count),
         static_cast<int>(scene.light_count),
+        static_cast<int>(scene.texture_count),
+        static_cast<int>(scene.texture_pixel_count),
+        static_cast<int>(scene.perlin_count),
         device_pixels
     );
 

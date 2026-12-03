@@ -65,6 +65,18 @@ class CheckerTexture : public Texture {
         CheckerTexture(real scale, const Color& c1, const Color& c2) 
         : CheckerTexture(scale, make_shared<SolidColor>(c1), make_shared<SolidColor>(c2)) {}
 
+        real get_inv_scale() const {
+            return inv_scale;
+        }
+
+        const shared_ptr<Texture>& get_even_texture() const {
+            return even;
+        }
+
+        const shared_ptr<Texture>& get_odd_texture() const {
+            return odd;
+        }
+
         /**
         * Computes which texture to apply to a given point for checker-style.
         */
@@ -90,6 +102,10 @@ class ImageTexture : public Texture {
         * Takes an image to construct the texture.
         */
         ImageTexture(const char* filename) : image(filename) {}
+
+        const RtwImage& get_image() const {
+            return image;
+        }
 
         /**
         * Samples the underlying image buffer at specified coords to return as the surface color.
@@ -121,6 +137,14 @@ class NoiseTexture : public Texture {
         * Constructs the pattern given a noise scale.
         */
         NoiseTexture(real scale) : scale(scale) {}
+
+        real get_scale() const {
+            return scale;
+        }
+
+        const Perlin& get_noise() const {
+            return noise;
+        }
 
         /**
         * Evaluates the noise and outputs an RGB color.

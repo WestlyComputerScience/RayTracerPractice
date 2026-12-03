@@ -6,6 +6,7 @@
 struct GPURay {
     float origin_x, origin_y, origin_z;
     float direction_x, direction_y, direction_z;
+    float time;
 };
 
 __host__ __device__
@@ -34,7 +35,8 @@ inline GPURay gpu_primitive_to_local_ray(
             - primitive.transform_sin_theta * ray.direction_z,
         ray.direction_y,
         primitive.transform_sin_theta * ray.direction_x
-            + primitive.transform_cos_theta * ray.direction_z
+            + primitive.transform_cos_theta * ray.direction_z,
+        ray.time
     };
 }
 

@@ -23,6 +23,77 @@ struct GPUSceneHit {
     int is_medium;
 };
 
+__device__ inline GPUTraversalResult gpu_medium_boundary_hit(
+    const GPUPrimitive* primitives,
+    int primitive_count,
+    const GPURay& ray,
+    float ray_t_min,
+    float ray_t_max
+) {
+    GPUTraversalResult result{};
+    result.t = ray_t_max;
+    result.primitive_index = -1;
+    result.stack_overflow = 0;
+
+    if (primitives == nullptr || primitive_count <= 0) {
+        return result;
+    }
+
+    for (int i = 0; i < primitive_count; ++i) {
+        const GPUPrimitive& primitive = primitives[i];
+        const GPURay local_ray =
+            gpu_primitive_to_local_ray(primitive, ray);
+
+        float hit_t;
+        float hit_x;
+        float hit_y;
+        float hit_z;
+        float normal_x;
+        float normal_y;
+        float normal_z;
+
+        if (!gpu_primitive_hit(
+            primitive,
+            local_ray,
+            ray_t_min,
+            result.t,
+            hit_t,
+            hit_x,
+            hit_y,
+            hit_z,
+            normal_x,
+            normal_y,
+            normal_z
+        )) {
+            continue;
+        }
+
+        gpu_primitive_point_to_world(
+            primitive,
+            hit_x,
+            hit_y,
+            hit_z
+        );
+        gpu_primitive_vector_to_world(
+            primitive,
+            normal_x,
+            normal_z
+        );
+
+        result.t = hit_t;
+        result.primitive_index = i;
+        result.hit = 1;
+        result.position_x = hit_x;
+        result.position_y = hit_y;
+        result.position_z = hit_z;
+        result.normal_x = normal_x;
+        result.normal_y = normal_y;
+        result.normal_z = normal_z;
+    }
+
+    return result;
+}
+
 // Finds the nearest surface or constant-medium scattering event.
 __device__ inline GPUSceneHit gpu_scene_hit(
     const GPUBvhNode* nodes,
@@ -100,14 +171,24 @@ __device__ inline GPUSceneHit gpu_scene_hit(
         // Analytic sphere boundary.
         // --------------------------------------------------
         if (medium.boundary_count == 0) {
+            const float center_x =
+                medium.center_x +
+                ray.time * medium.center_velocity_x;
+            const float center_y =
+                medium.center_y +
+                ray.time * medium.center_velocity_y;
+            const float center_z =
+                medium.center_z +
+                ray.time * medium.center_velocity_z;
+
             const float oc_x =
-                ray.origin_x - medium.center_x;
+                ray.origin_x - center_x;
 
             const float oc_y =
-                ray.origin_y - medium.center_y;
+                ray.origin_y - center_y;
 
             const float oc_z =
-                ray.origin_z - medium.center_z;
+                ray.origin_z - center_z;
 
             const float half_b =
                 oc_x * dx +
@@ -177,140 +258,78 @@ __device__ inline GPUSceneHit gpu_scene_hit(
         }
 
         // --------------------------------------------------
-        // Composite Quad boundary.
+        // General primitive boundary.
         // --------------------------------------------------
         else {
             if (
+                medium_boundary_primitives == nullptr ||
                 medium.boundary_start < 0 ||
-                medium.boundary_count != 6 ||
-                medium.boundary_start + medium.boundary_count >
-                    medium_boundary_primitive_count
+                medium.boundary_count <= 0 ||
+                medium.boundary_start >
+                    medium_boundary_primitive_count ||
+                medium.boundary_count >
+                    medium_boundary_primitive_count -
+                        medium.boundary_start
             ) {
                 continue;
             }
 
-            float crossings[6];
-            int crossing_count = 0;
+            const GPUPrimitive* boundary_primitives =
+                medium_boundary_primitives +
+                medium.boundary_start;
 
-            for (int face_index = 0;
-                 face_index < medium.boundary_count;
-                 face_index++) {
-
-                const GPUPrimitive& face =
-                    medium_boundary_primitives[
-                        medium.boundary_start + face_index
-                    ];
-
-                float hit_t;
-                float hit_x;
-                float hit_y;
-                float hit_z;
-
-                if (gpu_quad_hit(
-                    face,
+            const GPUTraversalResult first_hit =
+                gpu_medium_boundary_hit(
+                    boundary_primitives,
+                    medium.boundary_count,
                     ray,
                     -1.0e30f,
-                    1.0e30f,
-                    hit_t,
-                    hit_x,
-                    hit_y,
-                    hit_z
-                )) {
-                    if (crossing_count < 6) {
-                        crossings[crossing_count++] = hit_t;
-                    }
-                }
-            }
+                    1.0e30f
+                );
 
-            if (crossing_count < 2) {
+            if (!first_hit.hit) {
                 continue;
             }
 
-            // Sort the face crossings.
-            for (int i = 1; i < crossing_count; i++) {
-                const float value = crossings[i];
+            const float second_hit_t_min =
+                nextafterf(first_hit.t + 0.0001f, 1.0e30f);
+            const GPUTraversalResult second_hit =
+                gpu_medium_boundary_hit(
+                    boundary_primitives,
+                    medium.boundary_count,
+                    ray,
+                    second_hit_t_min,
+                    1.0e30f
+                );
 
-                int j = i - 1;
-
-                while (j >= 0 && crossings[j] > value) {
-                    crossings[j + 1] = crossings[j];
-                    j--;
-                }
-
-                crossings[j + 1] = value;
-            }
-
-            // Remove duplicate crossings at shared edges/corners.
-            int unique_count = 0;
-
-            for (int i = 0; i < crossing_count; i++) {
-                const float value = crossings[i];
-
-                if (unique_count == 0) {
-                    crossings[unique_count++] = value;
-                    continue;
-                }
-
-                const float previous =
-                    crossings[unique_count - 1];
-
-                const float tolerance =
-                    1e-5f * fmaxf(
-                        1.0f,
-                        fmaxf(fabsf(value), fabsf(previous))
-                    );
-
-                if (fabsf(value - previous) > tolerance) {
-                    crossings[unique_count++] = value;
-                }
-            }
-
-            // Each consecutive pair describes an interior interval
-            // for this convex six-face box.
-            float interval_start[3];
-            float interval_end[3];
-            int interval_count = 0;
-
-            for (int i = 0; i + 1 < unique_count; i += 2) {
-                float entry_t = crossings[i];
-                float exit_t = crossings[i + 1];
-
-                if (exit_t <= entry_t) {
-                    continue;
-                }
-
-                if (entry_t < ray_t_min) {
-                    entry_t = ray_t_min;
-                }
-
-                if (entry_t < 0.0f) {
-                    entry_t = 0.0f;
-                }
-
-                if (exit_t > closest_t) {
-                    exit_t = closest_t;
-                }
-
-                if (entry_t >= exit_t) {
-                    continue;
-                }
-
-                if (interval_count < 3) {
-                    interval_start[interval_count] = entry_t;
-                    interval_end[interval_count] = exit_t;
-                    interval_count++;
-
-                    available_distance +=
-                        (exit_t - entry_t) * ray_length;
-                }
-            }
-
-            if (available_distance <= 0.0f) {
+            if (!second_hit.hit) {
                 continue;
             }
+
+            float entry_t = first_hit.t;
+            float exit_t = second_hit.t;
+
+            if (entry_t < ray_t_min) {
+                entry_t = ray_t_min;
+            }
+
+            if (exit_t > closest_t) {
+                exit_t = closest_t;
+            }
+
+            if (entry_t < 0.0f) {
+                entry_t = 0.0f;
+            }
+
+            if (entry_t >= exit_t) {
+                continue;
+            }
+
+            // Match ConstantMedium::hit(): integrate between its first two hits.
+            available_distance =
+                (exit_t - entry_t) * ray_length;
 
             float random_value = gpu_random_float(seed);
-
             if (random_value <= 0.0f) {
                 random_value = 1e-7f;
             }
@@ -322,28 +341,8 @@ __device__ inline GPUSceneHit gpu_scene_hit(
                 continue;
             }
 
-            // Convert the sampled physical distance into a ray t.
-            float remaining_distance = sampled_distance;
-
-            for (int i = 0; i < interval_count; i++) {
-                const float interval_distance =
-                    (interval_end[i] - interval_start[i]) *
-                    ray_length;
-
-                if (remaining_distance <= interval_distance) {
-                    medium_t =
-                        interval_start[i] +
-                        remaining_distance / ray_length;
-
-                    break;
-                }
-
-                remaining_distance -= interval_distance;
-            }
-
-            if (medium_t < 0.0f) {
-                continue;
-            }
+            medium_t =
+                entry_t + sampled_distance / ray_length;
         }
 
         if (medium_t >= closest_t) {
@@ -369,6 +368,8 @@ __device__ inline GPUSceneHit gpu_scene_hit(
         result.hit.normal_x = 1.0f;
         result.hit.normal_y = 0.0f;
         result.hit.normal_z = 0.0f;
+        result.hit.u = 0.0f;
+        result.hit.v = 0.0f;
 
         result.material_index = medium.material_index;
         result.is_medium = 1;
@@ -394,6 +395,7 @@ __device__ inline GPUVec3 gpu_trace_path(
     int medium_boundary_primitive_count,
     int material_count,
     int light_count,
+    const GPUTextureContext& texture_context,
     unsigned int& seed
 ) {
     GPUVec3 emission_stack[GPU_MAX_PATH_DEPTH];
@@ -467,7 +469,9 @@ __device__ inline GPUVec3 gpu_trace_path(
 
         GPUVec3 emitted = gpu_material_emitted(
             material,
-            front_face
+            front_face,
+            hit,
+            texture_context
         );
 
         GPUScatterRecord scatter{};
@@ -477,7 +481,8 @@ __device__ inline GPUVec3 gpu_trace_path(
             ray,
             hit,
             seed,
-            scatter
+            scatter,
+            texture_context
         );
 
         // Metal and dielectric rays skip PDF sampling.
@@ -587,7 +592,8 @@ __device__ inline GPUVec3 gpu_trace_path(
 
         ray = gpu_make_ray(
             hit_position,
-            scattered_direction
+            scattered_direction,
+            ray.time
         );
     }
 
@@ -612,12 +618,18 @@ __global__ void gpu_render_scene_multisample(
     const GPUPrimitive* medium_boundary_primitives,
     const GPUMaterial* materials,
     const int* light_indices,
+    const GPUTexture* textures,
+    const GPUTexturePixel* texture_pixels,
+    const GPUPerlin* perlin_data,
     int node_count,
     int primitive_count,
     int medium_count,
     int medium_boundary_primitive_count,
     int material_count,
     int light_count,
+    int texture_count,
+    int texture_pixel_count,
+    int perlin_count,
     GPUColor* pixels
 ) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
@@ -639,6 +651,15 @@ __global__ void gpu_render_scene_multisample(
 
     int sample_count =
         camera.sqrt_spp * camera.sqrt_spp;
+
+    const GPUTextureContext texture_context{
+        textures,
+        texture_count,
+        texture_pixels,
+        texture_pixel_count,
+        perlin_data,
+        perlin_count
+    };
 
     GPUVec3 accumulated{0.0f, 0.0f, 0.0f};
 
@@ -682,9 +703,15 @@ __global__ void gpu_render_scene_multisample(
             GPUVec3 ray_direction =
                 pixel_position - ray_origin;
 
+            unsigned int time_seed = gpu_hash_seed(
+                seed ^ 0xA511E9B3u
+            );
+            const float ray_time = gpu_random_float(time_seed);
+
             GPURay ray = gpu_make_ray(
                 ray_origin,
-                ray_direction
+                ray_direction,
+                ray_time
             );
 
             GPUVec3 sample_color = gpu_trace_path(
@@ -703,6 +730,7 @@ __global__ void gpu_render_scene_multisample(
                 medium_boundary_primitive_count,
                 material_count,
                 light_count,
+                texture_context,
                 seed
             );
 
@@ -749,9 +777,15 @@ __global__ void gpu_render_scene(
     const GPUBvhNode* nodes,
     const GPUPrimitive* primitives,
     const GPUMaterial* materials,
+    const GPUTexture* textures,
+    const GPUTexturePixel* texture_pixels,
+    const GPUPerlin* perlin_data,
     int node_count,
     int primitive_count,
     int material_count,
+    int texture_count,
+    int texture_pixel_count,
+    int perlin_count,
     GPUColor* pixels
 ) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
@@ -832,18 +866,61 @@ __global__ void gpu_render_scene(
 
     const GPUMaterial& material = materials[material_index];
 
+    const GPUTextureContext texture_context{
+        textures,
+        texture_count,
+        texture_pixels,
+        texture_pixel_count,
+        perlin_data,
+        perlin_count
+    };
+
     if (material.type == GPUMaterialType::DiffuseLight) {
+        const GPUVec3 emission =
+            material.emission_texture_index >= 0
+                ? gpu_texture_value(
+                    texture_context,
+                    material.emission_texture_index,
+                    hit.u,
+                    hit.v,
+                    hit.position_x,
+                    hit.position_y,
+                    hit.position_z
+                )
+                : GPUVec3{
+                    material.emission_r,
+                    material.emission_g,
+                    material.emission_b
+                };
+
         pixels[index] = GPUColor{
-            material.emission_r,
-            material.emission_g,
-            material.emission_b
+            emission.x,
+            emission.y,
+            emission.z
         };
     }
     else {
+        const GPUVec3 albedo =
+            material.albedo_texture_index >= 0
+                ? gpu_texture_value(
+                    texture_context,
+                    material.albedo_texture_index,
+                    hit.u,
+                    hit.v,
+                    hit.position_x,
+                    hit.position_y,
+                    hit.position_z
+                )
+                : GPUVec3{
+                    material.albedo_r,
+                    material.albedo_g,
+                    material.albedo_b
+                };
+
         pixels[index] = GPUColor{
-            material.albedo_r,
-            material.albedo_g,
-            material.albedo_b
+            albedo.x,
+            albedo.y,
+            albedo.z
         };
     }
 }
@@ -931,9 +1008,15 @@ __global__ void gpu_render_diffuse(
     const GPUBvhNode* nodes,
     const GPUPrimitive* primitives,
     const GPUMaterial* materials,
+    const GPUTexture* textures,
+    const GPUTexturePixel* texture_pixels,
+    const GPUPerlin* perlin_data,
     int node_count,
     int primitive_count,
     int material_count,
+    int texture_count,
+    int texture_pixel_count,
+    int perlin_count,
     GPUColor* pixels
 ) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1014,12 +1097,38 @@ __global__ void gpu_render_diffuse(
 
     const GPUMaterial& material = materials[material_index];
 
+    const GPUTextureContext texture_context{
+        textures,
+        texture_count,
+        texture_pixels,
+        texture_pixel_count,
+        perlin_data,
+        perlin_count
+    };
+
     // Emissive surfaces return their emitted radiance.
     if (material.type == GPUMaterialType::DiffuseLight) {
+        const GPUVec3 emission =
+            material.emission_texture_index >= 0
+                ? gpu_texture_value(
+                    texture_context,
+                    material.emission_texture_index,
+                    hit.u,
+                    hit.v,
+                    hit.position_x,
+                    hit.position_y,
+                    hit.position_z
+                )
+                : GPUVec3{
+                    material.emission_r,
+                    material.emission_g,
+                    material.emission_b
+                };
+
         pixels[index] = GPUColor{
-            material.emission_r,
-            material.emission_g,
-            material.emission_b
+            emission.x,
+            emission.y,
+            emission.z
         };
         return;
     }
@@ -1064,11 +1173,27 @@ __global__ void gpu_render_diffuse(
         diffuse_intensity = 0.0f;
     }
 
-    // Apply diffuse lighting to the material albedo.
+    const GPUVec3 albedo =
+        material.albedo_texture_index >= 0
+            ? gpu_texture_value(
+                texture_context,
+                material.albedo_texture_index,
+                hit.u,
+                hit.v,
+                hit.position_x,
+                hit.position_y,
+                hit.position_z
+            )
+            : GPUVec3{
+                material.albedo_r,
+                material.albedo_g,
+                material.albedo_b
+            };
+
     pixels[index] = GPUColor{
-        material.albedo_r * diffuse_intensity,
-        material.albedo_g * diffuse_intensity,
-        material.albedo_b * diffuse_intensity
+        albedo.x * diffuse_intensity,
+        albedo.y * diffuse_intensity,
+        albedo.z * diffuse_intensity
     };
 }
 

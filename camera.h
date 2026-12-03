@@ -105,23 +105,13 @@ class Camera {
                 return color_from_emission;
 
             if (srec.skip_pdf) {
-                HitRecord secondary_rec;
-
-                if (world.hit(
-                    srec.skip_pdf_ray,
-                    Interval(0.001, infinity),
-                    secondary_rec
-                )) {
-                    return secondary_rec.mat->emitted(
+                return color_from_emission + srec.attenuation *
+                    ray_color(
                         srec.skip_pdf_ray,
-                        secondary_rec,
-                        secondary_rec.u,
-                        secondary_rec.v,
-                        secondary_rec.p
+                        depth - 1,
+                        world,
+                        lights
                     );
-                }
-
-                return config.background;
             }
 
             shared_ptr<Pdf> light_ptr =

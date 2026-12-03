@@ -3,6 +3,7 @@
 #define GPU_SCENE_BUILDER_H
 
 #include <algorithm>
+#include <climits>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -20,34 +21,185 @@
 #include "triangle.h"
 #include "bvh.h"
 
-inline Color get_solid_texture_color(
+inline int add_texture_to_gpu_scene(
+    GPUScene& scene,
     const shared_ptr<Texture>& texture
 ) {
-    auto solid = std::dynamic_pointer_cast<SolidColor>(texture);
-
-    if (!solid) {
+    if (!texture) {
         throw std::runtime_error(
-            "GPU renderer currently only supports SolidColor textures."
+            "Cannot register a null GPU texture."
         );
     }
 
-    return solid->get_albedo();
+    if (scene.textures.size() >= static_cast<size_t>(INT_MAX)) {
+        throw std::runtime_error(
+            "GPU scene contains too many texture nodes."
+        );
+    }
+
+    const int texture_index =
+        static_cast<int>(scene.textures.size());
+    scene.textures.emplace_back();
+
+    GPUTexture gpu_texture{};
+    gpu_texture.even_texture_index = -1;
+    gpu_texture.odd_texture_index = -1;
+    gpu_texture.image_pixel_start = 0;
+    gpu_texture.image_width = 0;
+    gpu_texture.image_height = 0;
+    gpu_texture.perlin_index = -1;
+
+    if (auto solid =
+        std::dynamic_pointer_cast<SolidColor>(texture)) {
+        const Color& color = solid->get_albedo();
+
+        gpu_texture.type = GPUTextureType::SolidColor;
+        gpu_texture.red = static_cast<float>(color.r());
+        gpu_texture.green = static_cast<float>(color.g());
+        gpu_texture.blue = static_cast<float>(color.b());
+    } else if (auto checker =
+        std::dynamic_pointer_cast<CheckerTexture>(texture)) {
+        gpu_texture.type = GPUTextureType::Checker;
+        gpu_texture.scale =
+            static_cast<float>(checker->get_inv_scale());
+        gpu_texture.even_texture_index =
+            add_texture_to_gpu_scene(
+                scene,
+                checker->get_even_texture()
+            );
+        gpu_texture.odd_texture_index =
+            add_texture_to_gpu_scene(
+                scene,
+                checker->get_odd_texture()
+            );
+    } else if (auto image =
+        std::dynamic_pointer_cast<ImageTexture>(texture)) {
+        const RtwImage& pixels = image->get_image();
+        const int width = pixels.width();
+        const int height = pixels.height();
+
+        gpu_texture.type = GPUTextureType::Image;
+        gpu_texture.image_width = width;
+        gpu_texture.image_height = height;
+
+        if (width > 0 && height > 0) {
+            const size_t pixel_count =
+                static_cast<size_t>(width) *
+                static_cast<size_t>(height);
+
+            if (
+                scene.texture_pixels.size() >
+                static_cast<size_t>(INT_MAX) ||
+                pixel_count >
+                static_cast<size_t>(INT_MAX) -
+                    scene.texture_pixels.size()
+            ) {
+                throw std::runtime_error(
+                    "GPU image texture storage exceeds supported limits."
+                );
+            }
+
+            gpu_texture.image_pixel_start =
+                static_cast<int>(scene.texture_pixels.size());
+
+            scene.texture_pixels.reserve(
+                scene.texture_pixels.size() + pixel_count
+            );
+
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    const unsigned char* pixel =
+                        pixels.pixel_data(x, y);
+
+                    scene.texture_pixels.push_back(
+                        GPUTexturePixel{
+                            pixel[0],
+                            pixel[1],
+                            pixel[2]
+                        }
+                    );
+                }
+            }
+        }
+    } else if (auto noise =
+        std::dynamic_pointer_cast<NoiseTexture>(texture)) {
+        gpu_texture.type = GPUTextureType::Noise;
+        gpu_texture.scale = static_cast<float>(noise->get_scale());
+        if (scene.perlin_data.size() >= static_cast<size_t>(INT_MAX)) {
+            throw std::runtime_error(
+                "GPU scene contains too many Perlin noise tables."
+            );
+        }
+        gpu_texture.perlin_index =
+            static_cast<int>(scene.perlin_data.size());
+
+        GPUPerlin perlin_data{};
+        const Perlin& source = noise->get_noise();
+        const Vec3* random_vectors = source.get_random_vectors();
+
+        for (int i = 0; i < 256; ++i) {
+            perlin_data.random_vectors[3 * i] =
+                static_cast<float>(random_vectors[i].x());
+            perlin_data.random_vectors[3 * i + 1] =
+                static_cast<float>(random_vectors[i].y());
+            perlin_data.random_vectors[3 * i + 2] =
+                static_cast<float>(random_vectors[i].z());
+
+            perlin_data.perm_x[i] = source.get_perm_x()[i];
+            perlin_data.perm_y[i] = source.get_perm_y()[i];
+            perlin_data.perm_z[i] = source.get_perm_z()[i];
+        }
+
+        scene.perlin_data.push_back(perlin_data);
+    } else {
+        scene.textures.pop_back();
+        throw std::runtime_error(
+            "Unsupported texture type in GPU scene."
+        );
+    }
+
+    scene.textures[texture_index] = gpu_texture;
+    return texture_index;
+}
+
+inline void set_solid_texture_fallback(
+    GPUMaterial& material,
+    const shared_ptr<Texture>& texture,
+    bool emission = false
+) {
+    const auto solid =
+        std::dynamic_pointer_cast<SolidColor>(texture);
+
+    if (!solid) {
+        return;
+    }
+
+    const Color& color = solid->get_albedo();
+    if (emission) {
+        material.emission_r = static_cast<float>(color.r());
+        material.emission_g = static_cast<float>(color.g());
+        material.emission_b = static_cast<float>(color.b());
+    } else {
+        material.albedo_r = static_cast<float>(color.r());
+        material.albedo_g = static_cast<float>(color.g());
+        material.albedo_b = static_cast<float>(color.b());
+    }
 }
 
 inline GPUMaterial convert_lambertian_to_gpu(
+    GPUScene& scene,
     const Lambertian& material
 ) {
     GPUMaterial gpu_material{};
 
     gpu_material.type = GPUMaterialType::Lambertian;
 
-    const Color albedo = get_solid_texture_color(
+    gpu_material.albedo_texture_index =
+        add_texture_to_gpu_scene(scene, material.get_texture());
+    set_solid_texture_fallback(
+        gpu_material,
         material.get_texture()
     );
-
-    gpu_material.albedo_r = static_cast<float>(albedo.r());
-    gpu_material.albedo_g = static_cast<float>(albedo.g());
-    gpu_material.albedo_b = static_cast<float>(albedo.b());
 
     return gpu_material;
 }
@@ -84,55 +236,59 @@ inline GPUMaterial convert_dielectric_to_gpu(
 }
 
 inline GPUMaterial convert_diffuse_light_to_gpu(
+    GPUScene& scene,
     const DiffuseLight& material
 ) {
     GPUMaterial gpu_material{};
 
     gpu_material.type = GPUMaterialType::DiffuseLight;
 
-    const Color emission = get_solid_texture_color(
-        material.get_texture()
+    gpu_material.emission_texture_index =
+        add_texture_to_gpu_scene(scene, material.get_texture());
+    set_solid_texture_fallback(
+        gpu_material,
+        material.get_texture(),
+        true
     );
-
-    gpu_material.emission_r = static_cast<float>(emission.r());
-    gpu_material.emission_g = static_cast<float>(emission.g());
-    gpu_material.emission_b = static_cast<float>(emission.b());
 
     return gpu_material;
 }
 
 inline GPUMaterial convert_isotropic_to_gpu(
+    GPUScene& scene,
     const Isotropic& material
 ) {
     GPUMaterial gpu_material{};
 
     gpu_material.type = GPUMaterialType::Isotropic;
 
-    const Color albedo = get_solid_texture_color(
+    gpu_material.albedo_texture_index =
+        add_texture_to_gpu_scene(scene, material.get_texture());
+    set_solid_texture_fallback(
+        gpu_material,
         material.get_texture()
     );
-
-    gpu_material.albedo_r = static_cast<float>(albedo.r());
-    gpu_material.albedo_g = static_cast<float>(albedo.g());
-    gpu_material.albedo_b = static_cast<float>(albedo.b());
 
     return gpu_material;
 }
 
 inline GPUMaterial convert_ggx_to_gpu(
+    GPUScene& scene,
     const GGXMaterial& material
 ) {
     GPUMaterial gpu_material{};
 
     gpu_material.type = GPUMaterialType::GGX;
 
-    const Color albedo = get_solid_texture_color(
+    gpu_material.albedo_texture_index =
+        add_texture_to_gpu_scene(
+            scene,
+            material.get_albedo_texture()
+        );
+    set_solid_texture_fallback(
+        gpu_material,
         material.get_albedo_texture()
     );
-
-    gpu_material.albedo_r = static_cast<float>(albedo.r());
-    gpu_material.albedo_g = static_cast<float>(albedo.g());
-    gpu_material.albedo_b = static_cast<float>(albedo.b());
 
     gpu_material.roughness =
         static_cast<float>(material.get_roughness());
@@ -158,7 +314,7 @@ inline int add_material_to_gpu_scene(
     if (auto lambertian =
         std::dynamic_pointer_cast<Lambertian>(material)) {
 
-        gpu_material = convert_lambertian_to_gpu(*lambertian);
+        gpu_material = convert_lambertian_to_gpu(scene, *lambertian);
 
     } else if (auto metal =
         std::dynamic_pointer_cast<Metal>(material)) {
@@ -173,17 +329,20 @@ inline int add_material_to_gpu_scene(
     } else if (auto diffuse_light =
         std::dynamic_pointer_cast<DiffuseLight>(material)) {
 
-        gpu_material = convert_diffuse_light_to_gpu(*diffuse_light);
+        gpu_material = convert_diffuse_light_to_gpu(
+            scene,
+            *diffuse_light
+        );
 
     } else if (auto isotropic =
         std::dynamic_pointer_cast<Isotropic>(material)) {
 
-        gpu_material = convert_isotropic_to_gpu(*isotropic);
+        gpu_material = convert_isotropic_to_gpu(scene, *isotropic);
 
     } else if (auto ggx =
         std::dynamic_pointer_cast<GGXMaterial>(material)) {
 
-        gpu_material = convert_ggx_to_gpu(*ggx);
+        gpu_material = convert_ggx_to_gpu(scene, *ggx);
 
     } else {
         throw std::runtime_error(
@@ -301,12 +460,6 @@ inline GPUPrimitive convert_sphere_to_gpu(
     const Sphere& sphere,
     int material_index
 ) {
-    if (!sphere.is_stationary()) {
-        throw std::runtime_error(
-            "GPU scene builder currently only supports stationary spheres."
-        );
-    }
-
     GPUPrimitive primitive{};
 
     primitive.type = GPUPrimitiveType::Sphere;
@@ -327,6 +480,14 @@ inline GPUPrimitive convert_sphere_to_gpu(
     primitive.parameters[1] = static_cast<float>(center.y());
     primitive.parameters[2] = static_cast<float>(center.z());
     primitive.parameters[3] = static_cast<float>(sphere.get_radius());
+
+    const Vec3& center_velocity = sphere.get_center_velocity();
+    primitive.parameters[4] =
+        static_cast<float>(center_velocity.x());
+    primitive.parameters[5] =
+        static_cast<float>(center_velocity.y());
+    primitive.parameters[6] =
+        static_cast<float>(center_velocity.z());
 
     primitive.material_index = material_index;
 
@@ -922,23 +1083,30 @@ inline bool extract_medium_sphere_boundary(
 
     if (auto sphere =
         std::dynamic_pointer_cast<Sphere>(object)) {
-        if (!sphere->is_stationary()) {
-            throw std::runtime_error(
-                "GPU constant-medium sphere boundaries "
-                "must be stationary."
-            );
-        }
-
         const Point3& center = sphere->get_center();
+        const Vec3& velocity = sphere->get_center_velocity();
 
         medium.center_x = static_cast<float>(center.x());
         medium.center_y = static_cast<float>(center.y());
         medium.center_z = static_cast<float>(center.z());
+        medium.center_velocity_x =
+            static_cast<float>(velocity.x());
+        medium.center_velocity_y =
+            static_cast<float>(velocity.y());
+        medium.center_velocity_z =
+            static_cast<float>(velocity.z());
 
         transform_rigid_point(
             medium.center_x,
             medium.center_y,
             medium.center_z,
+            transform
+        );
+
+        transform_rigid_vector(
+            medium.center_velocity_x,
+            medium.center_velocity_y,
+            medium.center_velocity_z,
             transform
         );
 
@@ -1001,115 +1169,6 @@ inline bool extract_medium_sphere_boundary(
     }
 
     return false;
-}
-
-inline GPUPrimitive transform_medium_boundary_quad(
-    const Quad& quad,
-    const GPURigidTransform& transform
-) {
-    GPUPrimitive primitive = convert_quad_to_gpu(quad, -1);
-
-    float qx = primitive.parameters[0];
-    float qy = primitive.parameters[1];
-    float qz = primitive.parameters[2];
-
-    float ux = primitive.parameters[3];
-    float uy = primitive.parameters[4];
-    float uz = primitive.parameters[5];
-
-    float vx = primitive.parameters[6];
-    float vy = primitive.parameters[7];
-    float vz = primitive.parameters[8];
-
-    float nx = primitive.parameters[9];
-    float ny = primitive.parameters[10];
-    float nz = primitive.parameters[11];
-
-    transform_rigid_point(
-        qx, qy, qz, transform
-    );
-
-    transform_rigid_vector(
-        ux, uy, uz, transform
-    );
-
-    transform_rigid_vector(
-        vx, vy, vz, transform
-    );
-
-    transform_rigid_vector(
-        nx, ny, nz, transform
-    );
-
-    primitive.parameters[0] = qx;
-    primitive.parameters[1] = qy;
-    primitive.parameters[2] = qz;
-
-    primitive.parameters[3] = ux;
-    primitive.parameters[4] = uy;
-    primitive.parameters[5] = uz;
-
-    primitive.parameters[6] = vx;
-    primitive.parameters[7] = vy;
-    primitive.parameters[8] = vz;
-
-    primitive.parameters[9] = nx;
-    primitive.parameters[10] = ny;
-    primitive.parameters[11] = nz;
-
-    primitive.parameters[12] =
-        nx * qx + ny * qy + nz * qz;
-
-    const float corner_x[4] = {
-        qx,
-        qx + ux,
-        qx + vx,
-        qx + ux + vx
-    };
-
-    const float corner_y[4] = {
-        qy,
-        qy + uy,
-        qy + vy,
-        qy + uy + vy
-    };
-
-    const float corner_z[4] = {
-        qz,
-        qz + uz,
-        qz + vz,
-        qz + uz + vz
-    };
-
-    float min_x = corner_x[0];
-    float min_y = corner_y[0];
-    float min_z = corner_z[0];
-
-    float max_x = corner_x[0];
-    float max_y = corner_y[0];
-    float max_z = corner_z[0];
-
-    for (int i = 1; i < 4; i++) {
-        min_x = std::min(min_x, corner_x[i]);
-        min_y = std::min(min_y, corner_y[i]);
-        min_z = std::min(min_z, corner_z[i]);
-
-        max_x = std::max(max_x, corner_x[i]);
-        max_y = std::max(max_y, corner_y[i]);
-        max_z = std::max(max_z, corner_z[i]);
-    }
-
-    constexpr float padding = 0.0001f;
-
-    primitive.min_x = min_x - padding;
-    primitive.min_y = min_y - padding;
-    primitive.min_z = min_z - padding;
-
-    primitive.max_x = max_x + padding;
-    primitive.max_y = max_y + padding;
-    primitive.max_z = max_z + padding;
-
-    return primitive;
 }
 
 inline void flatten_medium_boundary(
@@ -1207,32 +1266,81 @@ inline void flatten_medium_boundary(
             output
         );
 
-        flatten_medium_boundary(
-            node->get_right(),
-            transform,
-            output
-        );
+        if (node->get_right() != node->get_left()) {
+            flatten_medium_boundary(
+                node->get_right(),
+                transform,
+                output
+            );
+        }
 
         return;
     }
 
-    if (auto quad =
-        std::dynamic_pointer_cast<Quad>(object)) {
+    GPUPrimitive primitive{};
 
-        output.push_back(
-            transform_medium_boundary_quad(
-                *quad,
-                transform
-            )
+    if (auto quad = std::dynamic_pointer_cast<Quad>(object)) {
+        primitive = convert_quad_to_gpu(*quad, -1);
+    } else if (auto triangle =
+        std::dynamic_pointer_cast<Triangle>(object)) {
+        primitive = convert_triangle_to_gpu(*triangle, -1);
+    } else if (auto sphere =
+        std::dynamic_pointer_cast<Sphere>(object)) {
+        primitive = convert_sphere_to_gpu(*sphere, -1);
+    } else if (auto torus =
+        std::dynamic_pointer_cast<Torus>(object)) {
+        primitive = convert_torus_to_gpu(*torus, -1);
+    } else if (auto bohemian_dome =
+        std::dynamic_pointer_cast<BohemianDome>(object)) {
+        primitive = convert_bohemian_dome_to_gpu(
+            *bohemian_dome, -1
         );
-
-        return;
+    } else if (auto chair_surface =
+        std::dynamic_pointer_cast<ChairSurface>(object)) {
+        primitive = convert_chair_surface_to_gpu(
+            *chair_surface, -1
+        );
+    } else if (auto kummer_surface =
+        std::dynamic_pointer_cast<KummerSurface>(object)) {
+        primitive = convert_kummer_surface_to_gpu(
+            *kummer_surface, -1
+        );
+    } else if (auto roman_surface =
+        std::dynamic_pointer_cast<RomanSurface>(object)) {
+        primitive = convert_roman_surface_to_gpu(
+            *roman_surface, -1
+        );
+    } else if (auto goursat_surface =
+        std::dynamic_pointer_cast<GoursatSurface>(object)) {
+        primitive = convert_goursat_surface_to_gpu(
+            *goursat_surface, -1
+        );
+    } else if (auto tangle_cube =
+        std::dynamic_pointer_cast<TangleCube>(object)) {
+        primitive = convert_tangle_cube_to_gpu(*tangle_cube, -1);
+    } else if (auto cone =
+        std::dynamic_pointer_cast<Cone>(object)) {
+        primitive = convert_cone_to_gpu(*cone, -1);
+    } else if (auto cylinder =
+        std::dynamic_pointer_cast<Cylinder>(object)) {
+        primitive = convert_cylinder_to_gpu(*cylinder, -1);
+    } else if (auto hyperboloid =
+        std::dynamic_pointer_cast<Hyperboloid>(object)) {
+        primitive = convert_hyperboloid_to_gpu(*hyperboloid, -1);
+    } else if (auto hyperbolic_paraboloid =
+        std::dynamic_pointer_cast<HyperbolicParaboloid>(object)) {
+        primitive = convert_hyperbolic_paraboloid_to_gpu(
+            *hyperbolic_paraboloid, -1
+        );
+    } else {
+        throw std::runtime_error(
+            "GPU constant-medium boundary contains an unsupported "
+            "hittable type."
+        );
     }
 
-    throw std::runtime_error(
-        "GPU constant-medium composite boundaries currently "
-        "support collections of Quads, including box() boundaries."
-    );
+    apply_gpu_scene_transform(primitive, transform);
+    output.push_back(primitive);
 }
 
 inline GPUMedium add_medium_to_gpu_scene(
@@ -1280,18 +1388,29 @@ inline GPUMedium add_medium_to_gpu_scene(
         return gpu_medium;
     }
 
-    std::vector<GPUPrimitive> boundary_faces;
+    std::vector<GPUPrimitive> boundary_primitives;
 
     flatten_medium_boundary(
         medium.get_boundary(),
         transform,
-        boundary_faces
+        boundary_primitives
     );
 
-    if (boundary_faces.size() != 6) {
+    if (boundary_primitives.empty()) {
         throw std::runtime_error(
-            "GPU box medium boundaries must contain exactly "
-            "six Quad faces."
+            "GPU constant-medium boundary contains no primitives."
+        );
+    }
+
+    if (
+        scene.medium_boundary_primitives.size() >
+            static_cast<size_t>(INT_MAX) ||
+        boundary_primitives.size() >
+            static_cast<size_t>(INT_MAX) -
+                scene.medium_boundary_primitives.size()
+    ) {
+        throw std::runtime_error(
+            "GPU medium boundary storage exceeds supported limits."
         );
     }
 
@@ -1301,7 +1420,7 @@ inline GPUMedium add_medium_to_gpu_scene(
         );
 
     gpu_medium.boundary_count =
-        static_cast<int>(boundary_faces.size());
+        static_cast<int>(boundary_primitives.size());
 
     gpu_medium.center_x = 0.0f;
     gpu_medium.center_y = 0.0f;
@@ -1310,8 +1429,8 @@ inline GPUMedium add_medium_to_gpu_scene(
 
     scene.medium_boundary_primitives.insert(
         scene.medium_boundary_primitives.end(),
-        boundary_faces.begin(),
-        boundary_faces.end()
+        boundary_primitives.begin(),
+        boundary_primitives.end()
     );
 
     return gpu_medium;
@@ -1670,6 +1789,25 @@ inline GPUScene build_gpu_scene_from_list(
             scene.materials[primitive.material_index].type ==
                 GPUMaterialType::DiffuseLight
         ) {
+            if (
+                primitive.type != GPUPrimitiveType::Quad &&
+                primitive.type != GPUPrimitiveType::Sphere
+            ) {
+                throw std::runtime_error(
+                    "GPU direct-light sampling supports only "
+                    "quad and sphere emitters."
+                );
+            }
+
+            if (
+                primitive.type == GPUPrimitiveType::Sphere &&
+                primitive.parameters[3] <= 0.0f
+            ) {
+                throw std::runtime_error(
+                    "GPU sphere-light sampling requires a positive radius."
+                );
+            }
+
             scene.light_indices.push_back(static_cast<int>(i));
         }
     }

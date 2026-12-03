@@ -102,6 +102,11 @@ __global__ void gpu_generate_camera_rays(
     float direction_y = pixel_y - camera.center.y;
     float direction_z = pixel_z - camera.center.z;
 
+    unsigned int time_seed = gpu_hash_seed(
+        static_cast<unsigned int>(index) ^ 0xA511E9B3u
+    );
+    const float ray_time = gpu_random_float(time_seed);
+
     // Store the generated ray.
     rays[index] = GPURay{
         camera.center.x,
@@ -109,7 +114,8 @@ __global__ void gpu_generate_camera_rays(
         camera.center.z,
         direction_x,
         direction_y,
-        direction_z
+        direction_z,
+        ray_time
     };
 }
 
@@ -197,6 +203,11 @@ __global__ void gpu_generate_camera_sample_rays(
     float direction_y = pixel_y - ray_origin.y;
     float direction_z = pixel_z - ray_origin.z;
 
+    unsigned int time_seed = gpu_hash_seed(
+        seed ^ 0xA511E9B3u
+    );
+    const float ray_time = gpu_random_float(time_seed);
+
     // Store the generated ray.
     rays[index] = GPURay{
         ray_origin.x,
@@ -204,7 +215,8 @@ __global__ void gpu_generate_camera_sample_rays(
         ray_origin.z,
         direction_x,
         direction_y,
-        direction_z
+        direction_z,
+        ray_time
     };
 }
 

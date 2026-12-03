@@ -9,6 +9,7 @@
 #include "gpu_random.cuh"
 #include "gpu_sampling.cuh"
 #include "gpu_pdf.cuh"
+#include "gpu_texture.cuh"
 
 // Identifies the material PDF stored in a scatter record.
 enum class GPUScatterPdfType {
@@ -35,7 +36,8 @@ struct GPUScatterRecord {
 // Constructs a GPU ray.
 __device__ inline GPURay gpu_make_ray(
     const GPUVec3& origin,
-    const GPUVec3& direction
+    const GPUVec3& direction,
+    float time = 0.0f
 ) {
     return GPURay{
         origin.x,
@@ -43,7 +45,8 @@ __device__ inline GPURay gpu_make_ray(
         origin.z,
         direction.x,
         direction.y,
-        direction.z
+        direction.z,
+        time
     };
 }
 
@@ -178,7 +181,10 @@ __device__ inline GPUGGXPdf gpu_make_ggx_pdf(
 // DiffuseLight emits only from its front-facing side.
 __device__ inline GPUVec3 gpu_material_emitted(
     const GPUMaterial& material,
-    bool front_face
+    bool front_face,
+    const GPUTraversalResult& hit,
+    const GPUTextureContext& texture_context =
+        GPUTextureContext{nullptr, 0, nullptr, 0, nullptr, 0}
 ) {
     if (
         material.type != GPUMaterialType::DiffuseLight ||
@@ -187,11 +193,21 @@ __device__ inline GPUVec3 gpu_material_emitted(
         return GPUVec3{0.0f, 0.0f, 0.0f};
     }
 
-    return GPUVec3{
-        material.emission_r,
-        material.emission_g,
-        material.emission_b
-    };
+    return material.emission_texture_index >= 0
+        ? gpu_texture_value(
+            texture_context,
+            material.emission_texture_index,
+            hit.u,
+            hit.v,
+            hit.position_x,
+            hit.position_y,
+            hit.position_z
+        )
+        : GPUVec3{
+            material.emission_r,
+            material.emission_g,
+            material.emission_b
+        };
 }
 
 // Samples the material and fills its scatter record.
@@ -203,7 +219,9 @@ __device__ inline bool gpu_material_scatter(
     const GPURay& incoming_ray,
     const GPUTraversalResult& hit,
     unsigned int& seed,
-    GPUScatterRecord& scatter
+    GPUScatterRecord& scatter,
+    const GPUTextureContext& texture_context =
+        GPUTextureContext{nullptr, 0, nullptr, 0, nullptr, 0}
 ) {
     scatter = GPUScatterRecord{};
 
@@ -227,11 +245,21 @@ __device__ inline bool gpu_material_scatter(
 
     // Lambertian material.
     if (material.type == GPUMaterialType::Lambertian) {
-        scatter.attenuation = GPUVec3{
-            material.albedo_r,
-            material.albedo_g,
-            material.albedo_b
-        };
+        scatter.attenuation = material.albedo_texture_index >= 0
+            ? gpu_texture_value(
+                texture_context,
+                material.albedo_texture_index,
+                hit.u,
+                hit.v,
+                hit.position_x,
+                hit.position_y,
+                hit.position_z
+            )
+            : GPUVec3{
+                material.albedo_r,
+                material.albedo_g,
+                material.albedo_b
+            };
 
         scatter.pdf_type = GPUScatterPdfType::Cosine;
 
@@ -263,17 +291,28 @@ __device__ inline bool gpu_material_scatter(
             reflected +
             material.roughness * fuzz_direction;
 
-        scatter.attenuation = GPUVec3{
-            material.albedo_r,
-            material.albedo_g,
-            material.albedo_b
-        };
+        scatter.attenuation = material.albedo_texture_index >= 0
+            ? gpu_texture_value(
+                texture_context,
+                material.albedo_texture_index,
+                hit.u,
+                hit.v,
+                hit.position_x,
+                hit.position_y,
+                hit.position_z
+            )
+            : GPUVec3{
+                material.albedo_r,
+                material.albedo_g,
+                material.albedo_b
+            };
 
         scatter.skip_pdf = true;
 
         scatter.skip_pdf_ray = gpu_make_ray(
             hit_position,
-            scattered_direction
+            scattered_direction,
+            incoming_ray.time
         );
 
         return true;
@@ -328,7 +367,8 @@ __device__ inline bool gpu_material_scatter(
 
         scatter.skip_pdf_ray = gpu_make_ray(
             hit_position,
-            scattered_direction
+            scattered_direction,
+            incoming_ray.time
         );
 
         return true;
@@ -341,11 +381,21 @@ __device__ inline bool gpu_material_scatter(
 
     // Isotropic material.
     if (material.type == GPUMaterialType::Isotropic) {
-        scatter.attenuation = GPUVec3{
-            material.albedo_r,
-            material.albedo_g,
-            material.albedo_b
-        };
+        scatter.attenuation = material.albedo_texture_index >= 0
+            ? gpu_texture_value(
+                texture_context,
+                material.albedo_texture_index,
+                hit.u,
+                hit.v,
+                hit.position_x,
+                hit.position_y,
+                hit.position_z
+            )
+            : GPUVec3{
+                material.albedo_r,
+                material.albedo_g,
+                material.albedo_b
+            };
 
         scatter.pdf_type = GPUScatterPdfType::Sphere;
         scatter.sphere_pdf = GPUSpherePdf{};
@@ -365,11 +415,21 @@ __device__ inline bool gpu_material_scatter(
             return false;
         }
 
-        GPUVec3 albedo{
-            material.albedo_r,
-            material.albedo_g,
-            material.albedo_b
-        };
+        GPUVec3 albedo = material.albedo_texture_index >= 0
+            ? gpu_texture_value(
+                texture_context,
+                material.albedo_texture_index,
+                hit.u,
+                hit.v,
+                hit.position_x,
+                hit.position_y,
+                hit.position_z
+            )
+            : GPUVec3{
+                material.albedo_r,
+                material.albedo_g,
+                material.albedo_b
+            };
 
         // F0 = 0.04 * (1 - metalness) + albedo * metalness.
         GPUVec3 f0 =

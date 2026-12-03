@@ -51,6 +51,10 @@ class Sphere : public Hittable {
             return center.origin();
         }
 
+        const Vec3& get_center_velocity() const {
+            return center.direction();
+        }
+
         real get_radius() const {
             return radius;
         }

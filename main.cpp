@@ -1,12 +1,3 @@
-#define TINYOBJLOADER_IMPLEMENTATION
-
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#include "external/tiny_obj_loader.h"
-#pragma GCC diagnostic pop
-
-#include "external/tiny_obj_loader.h"
-
 #include "common_constants.h"
 #include "camera.h"
 #include "constant_medium.h"
@@ -20,6 +11,7 @@
 #include "quadrics.h"
 #include "quartic.h"
 #include "gpu_scene_builder.h"
+#include "triangle_mesh.h"
 
 /**
 * The main class used to setup ray tracer scenarios.
@@ -675,5 +667,9 @@ int main() {
         case 16: quadrics_cornell_box(); break;
     }
 }
+
+// Keep this single-translation-unit build compatible with the project's
+// non-inline header definitions.
+#include "triangle_mesh.cpp"
 
 // TODO: add pdfs for triangles, spheres?, etc.

@@ -16,7 +16,8 @@ class HitRecord {
         Vec3 normal;
         shared_ptr<Material> mat;
         real t;
-        real u, v;
+        real u = 0;
+        real v = 0;
         bool front_face;
 
         /**

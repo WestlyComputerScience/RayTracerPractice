@@ -43,6 +43,223 @@ struct GPUSceneGraphTestResult {
     float light_pdf;
 };
 
+struct GPUTextureTestResult {
+    GPUVec3 checker;
+    GPUVec3 image;
+    GPUVec3 noise;
+    GPUVec3 emission;
+    GPUVec3 lambertian_checker;
+    GPUVec3 lambertian_image;
+    GPUVec3 lambertian_noise;
+    GPUVec3 isotropic;
+    GPUVec3 ggx;
+    int lambertian_scatter_failures;
+};
+
+struct GPUSphereLightTestResult {
+    int generation_failures;
+    int sphere_samples;
+    int quad_samples;
+    float sphere_direction_pdf;
+    float quad_direction_pdf;
+    float miss_pdf;
+};
+
+__global__ void gpu_sphere_light_test_kernel(
+    const GPUPrimitive* primitives,
+    const int* light_indices,
+    int light_count,
+    GPUSphereLightTestResult* result
+) {
+    if (blockIdx.x != 0 || threadIdx.x != 0) {
+        return;
+    }
+
+    result->generation_failures = 0;
+    result->sphere_samples = 0;
+    result->quad_samples = 0;
+
+    const GPUHittablePdf origin{0.0f, 0.0f, -3.0f};
+    unsigned int seed = 391u;
+
+    for (int i = 0; i < 2048; ++i) {
+        float direction_x;
+        float direction_y;
+        float direction_z;
+
+        if (!gpu_hittable_pdf_generate(
+            primitives,
+            light_indices,
+            light_count,
+            origin,
+            seed,
+            direction_x,
+            direction_y,
+            direction_z
+        )) {
+            result->generation_failures++;
+            continue;
+        }
+
+        if (direction_x > 0.5f) {
+            result->quad_samples++;
+        } else {
+            result->sphere_samples++;
+        }
+    }
+
+    result->sphere_direction_pdf = gpu_hittable_pdf_value(
+        primitives,
+        light_indices,
+        light_count,
+        origin,
+        0.0f,
+        0.0f,
+        1.0f
+    );
+    result->quad_direction_pdf = gpu_hittable_pdf_value(
+        primitives,
+        light_indices,
+        light_count,
+        origin,
+        8.0f,
+        0.0f,
+        3.0f
+    );
+    result->miss_pdf = gpu_hittable_pdf_value(
+        primitives,
+        light_indices,
+        light_count,
+        origin,
+        1.0f,
+        0.0f,
+        0.0f
+    );
+}
+
+__global__ void gpu_texture_test_kernel(
+    GPUTextureContext texture_context,
+    const GPUMaterial* materials,
+    GPUTextureTestResult* result,
+    float u,
+    float v,
+    float x,
+    float y,
+    float z
+) {
+    if (blockIdx.x != 0 || threadIdx.x != 0) {
+        return;
+    }
+
+    result->checker = gpu_texture_value(
+        texture_context,
+        materials[0].albedo_texture_index,
+        u,
+        v,
+        x,
+        y,
+        z
+    );
+    result->image = gpu_texture_value(
+        texture_context,
+        materials[1].emission_texture_index,
+        u,
+        v,
+        x,
+        y,
+        z
+    );
+    result->noise = gpu_texture_value(
+        texture_context,
+        materials[2].albedo_texture_index,
+        u,
+        v,
+        x,
+        y,
+        z
+    );
+
+    GPUTraversalResult hit{};
+    hit.hit = 1;
+    hit.u = u;
+    hit.v = v;
+    hit.position_x = x;
+    hit.position_y = y;
+    hit.position_z = z;
+    hit.normal_z = -1.0f;
+
+    result->emission = gpu_material_emitted(
+        materials[1],
+        true,
+        hit,
+        texture_context
+    );
+
+    GPURay incoming_ray{
+        x, y, z,
+        0.0f, 0.0f, 1.0f
+    };
+    unsigned int seed = 123u;
+    GPUScatterRecord scatter{};
+
+    result->lambertian_scatter_failures = 0;
+    if (!gpu_material_scatter(
+        materials[0],
+        incoming_ray,
+        hit,
+        seed,
+        scatter,
+        texture_context
+    )) {
+        result->lambertian_scatter_failures++;
+    }
+    result->lambertian_checker = scatter.attenuation;
+
+    if (!gpu_material_scatter(
+        materials[4],
+        incoming_ray,
+        hit,
+        seed,
+        scatter,
+        texture_context
+    )) {
+        result->lambertian_scatter_failures++;
+    }
+    result->lambertian_image = scatter.attenuation;
+
+    if (!gpu_material_scatter(
+        materials[5],
+        incoming_ray,
+        hit,
+        seed,
+        scatter,
+        texture_context
+    )) {
+        result->lambertian_scatter_failures++;
+    }
+    result->lambertian_noise = scatter.attenuation;
+
+    gpu_material_scatter(
+        materials[2],
+        incoming_ray,
+        hit,
+        seed,
+        scatter,
+        texture_context
+    );
+    result->isotropic = scatter.attenuation;
+
+    gpu_material_scatter(
+        materials[3],
+        incoming_ray,
+        hit,
+        seed,
+        scatter,
+        texture_context
+    );
+    result->ggx = scatter.attenuation;
+}
+
 __global__ void gpu_scene_graph_test_kernel(
     const GPUBvhNode* nodes,
     const GPUPrimitive* primitives,
@@ -234,7 +451,9 @@ void run_gpu_scene_graph_conversion_tests() {
         std::fabs(cpu_hit.t - 1.0) > 1e-5 ||
         std::fabs(cpu_hit.p.x() - 10.0) > 1e-5 ||
         std::fabs(cpu_hit.p.y() - 2.2) > 1e-5 ||
-        std::fabs(cpu_hit.p.z() - 2.8) > 1e-5
+        std::fabs(cpu_hit.p.z() - 2.8) > 1e-5 ||
+        std::fabs(cpu_hit.u - 0.2) > 1e-5 ||
+        std::fabs(cpu_hit.v - 0.2) > 1e-5
     ) {
         throw std::runtime_error(
             "CPU reference transform chain produced an unexpected hit."
@@ -289,6 +508,8 @@ void run_gpu_scene_graph_conversion_tests() {
             fabsf(result.hit.position_x - 10.0f) > 1e-4f ||
             fabsf(result.hit.position_y - 2.2f) > 1e-4f ||
             fabsf(result.hit.position_z - 2.8f) > 1e-4f ||
+            fabsf(result.hit.u - static_cast<float>(cpu_hit.u)) > 1e-4f ||
+            fabsf(result.hit.v - static_cast<float>(cpu_hit.v)) > 1e-4f ||
             result.hit.normal_x < 0.99f
         ) {
             throw std::runtime_error(
@@ -318,6 +539,325 @@ void run_gpu_scene_graph_conversion_tests() {
 
     std::cout
         << "[PASS] Nested lists/BVHs, transformed triangle, and quad light\n";
+}
+
+void run_gpu_texture_tests() {
+    const auto nested_checker = make_shared<CheckerTexture>(
+        0.5,
+        make_shared<SolidColor>(Color(0.9, 0.1, 0.2)),
+        make_shared<SolidColor>(Color(0.1, 0.8, 0.3))
+    );
+    const auto checker = make_shared<CheckerTexture>(
+        2.0,
+        nested_checker,
+        make_shared<SolidColor>(Color(0.2, 0.3, 0.9))
+    );
+    const auto image =
+        make_shared<ImageTexture>("earthmap.jpg");
+    const auto noise = make_shared<NoiseTexture>(4.0);
+
+    if (
+        image->get_image().width() <= 0 ||
+        image->get_image().height() <= 0
+    ) {
+        throw std::runtime_error(
+            "Could not load earthmap.jpg for GPU image-texture testing."
+        );
+    }
+
+    GPUScene scene;
+    add_material_to_gpu_scene(
+        scene,
+        make_shared<Lambertian>(checker)
+    );
+    add_material_to_gpu_scene(
+        scene,
+        make_shared<DiffuseLight>(image)
+    );
+    add_material_to_gpu_scene(
+        scene,
+        make_shared<Isotropic>(noise)
+    );
+    add_material_to_gpu_scene(
+        scene,
+        make_shared<GGXMaterial>(checker, 0.35, 0.6)
+    );
+    add_material_to_gpu_scene(
+        scene,
+        make_shared<Lambertian>(image)
+    );
+    add_material_to_gpu_scene(
+        scene,
+        make_shared<Lambertian>(noise)
+    );
+
+    if (
+        scene.materials.size() != 6 ||
+        scene.materials[0].albedo_texture_index < 0 ||
+        scene.materials[1].emission_texture_index < 0 ||
+        scene.materials[2].albedo_texture_index < 0 ||
+        scene.materials[3].albedo_texture_index < 0 ||
+        scene.materials[4].albedo_texture_index < 0 ||
+        scene.materials[5].albedo_texture_index < 0
+    ) {
+        throw std::runtime_error(
+            "GPU material conversion did not retain texture references."
+        );
+    }
+
+    constexpr float u = 0.27f;
+    constexpr float v = 0.63f;
+    constexpr float x = 0.18f;
+    constexpr float y = 0.6f;
+    constexpr float z = 0.31f;
+
+    const Color expected_checker =
+        checker->value(u, v, Point3(x, y, z));
+    const Color expected_image =
+        image->value(u, v, Point3(x, y, z));
+    const Color expected_noise =
+        noise->value(u, v, Point3(x, y, z));
+
+    GPUDeviceScene device_scene = upload_gpu_scene(scene);
+    GPUTextureTestResult* device_result = nullptr;
+
+    try {
+        check_cuda(
+            cudaMalloc(
+                reinterpret_cast<void**>(&device_result),
+                sizeof(GPUTextureTestResult)
+            ),
+            "Allocating GPU texture test result"
+        );
+
+        const GPUTextureContext texture_context{
+            device_scene.textures,
+            static_cast<int>(device_scene.texture_count),
+            device_scene.texture_pixels,
+            static_cast<int>(device_scene.texture_pixel_count),
+            device_scene.perlin_data,
+            static_cast<int>(device_scene.perlin_count)
+        };
+
+        gpu_texture_test_kernel<<<1, 1>>>(
+            texture_context,
+            device_scene.materials,
+            device_result,
+            u,
+            v,
+            x,
+            y,
+            z
+        );
+
+        check_cuda(
+            cudaGetLastError(),
+            "Launching GPU texture test kernel"
+        );
+        check_cuda(
+            cudaDeviceSynchronize(),
+            "Running GPU texture test kernel"
+        );
+
+        GPUTextureTestResult result{};
+        check_cuda(
+            cudaMemcpy(
+                &result,
+                device_result,
+                sizeof(result),
+                cudaMemcpyDeviceToHost
+            ),
+            "Copying GPU texture test result"
+        );
+
+        const auto color_matches = [](const GPUVec3& actual, const Color& expected) {
+            constexpr double tolerance = 2e-5;
+            return
+                std::fabs(actual.x - expected.r()) <= tolerance &&
+                std::fabs(actual.y - expected.g()) <= tolerance &&
+                std::fabs(actual.z - expected.b()) <= tolerance;
+        };
+
+        const Color expected_ggx =
+            Color(0.04, 0.04, 0.04) * 0.4 +
+            expected_checker * 0.6;
+
+        if (
+            !color_matches(result.checker, expected_checker) ||
+            !color_matches(result.image, expected_image) ||
+            !color_matches(result.noise, expected_noise) ||
+            !color_matches(result.emission, expected_image) ||
+            result.lambertian_scatter_failures != 0 ||
+            !color_matches(result.lambertian_checker, expected_checker) ||
+            !color_matches(result.lambertian_image, expected_image) ||
+            !color_matches(result.lambertian_noise, expected_noise) ||
+            !color_matches(result.isotropic, expected_noise) ||
+            !color_matches(result.ggx, expected_ggx)
+        ) {
+            throw std::runtime_error(
+                "GPU texture evaluation differs from the CPU texture values."
+            );
+        }
+
+        check_cuda(
+            cudaFree(device_result),
+            "Freeing GPU texture test result"
+        );
+        device_result = nullptr;
+        free_gpu_scene(device_scene);
+    } catch (...) {
+        if (device_result != nullptr) {
+            cudaFree(device_result);
+        }
+        free_gpu_scene(device_scene);
+        throw;
+    }
+
+    std::cout
+        << "[PASS] Checker, image, and noise textures for Lambertian "
+        << "surfaces, emission, volumes, and GGX\n";
+}
+
+void run_gpu_sphere_light_tests() {
+    const Point3 origin(0, 0, -3);
+    const auto sphere_light = make_shared<Sphere>(
+        Point3(0, 0, 0),
+        1.0,
+        make_shared<DiffuseLight>(Color(4, 4, 4))
+    );
+    const auto quad_light = make_shared<Quad>(
+        Point3(8, -2, -2),
+        Vec3(0, 4, 0),
+        Vec3(0, 0, 4),
+        make_shared<DiffuseLight>(Color(5, 5, 5))
+    );
+
+    HittableList world;
+    world.add(sphere_light);
+    world.add(quad_light);
+
+    const GPUScene scene = build_gpu_scene_from_list(world);
+    if (scene.light_indices.size() != 2) {
+        throw std::runtime_error(
+            "GPU light conversion did not retain the sphere and quad lights."
+        );
+    }
+
+    HittableList cpu_lights;
+    cpu_lights.add(sphere_light);
+    cpu_lights.add(quad_light);
+
+    const Vec3 sphere_direction(0, 0, 1);
+    const Vec3 quad_direction(8, 0, 3);
+    const real expected_sphere_pdf =
+        cpu_lights.pdf_value(origin, sphere_direction);
+    const real expected_quad_pdf =
+        cpu_lights.pdf_value(origin, quad_direction);
+
+    HittableList unsupported_world;
+    unsupported_world.add(make_shared<Triangle>(
+        Point3(0, 0, 0),
+        Point3(1, 0, 0),
+        Point3(0, 1, 0),
+        make_shared<DiffuseLight>(Color(3, 3, 3))
+    ));
+
+    bool unsupported_light_rejected = false;
+    try {
+        build_gpu_scene_from_list(unsupported_world);
+    } catch (const std::runtime_error& error) {
+        unsupported_light_rejected =
+            std::string(error.what()).find(
+                "quad and sphere emitters"
+            ) != std::string::npos;
+    }
+
+    if (!unsupported_light_rejected) {
+        throw std::runtime_error(
+            "GPU scene conversion did not explicitly reject an unsupported light."
+        );
+    }
+
+    GPUDeviceScene device_scene = upload_gpu_scene(scene);
+    GPUSphereLightTestResult* device_result = nullptr;
+
+    try {
+        check_cuda(
+            cudaMalloc(
+                reinterpret_cast<void**>(&device_result),
+                sizeof(GPUSphereLightTestResult)
+            ),
+            "Allocating GPU sphere-light test result"
+        );
+
+        gpu_sphere_light_test_kernel<<<1, 1>>>(
+            device_scene.primitives,
+            device_scene.light_indices,
+            static_cast<int>(device_scene.light_count),
+            device_result
+        );
+
+        check_cuda(
+            cudaGetLastError(),
+            "Launching GPU sphere-light test kernel"
+        );
+        check_cuda(
+            cudaDeviceSynchronize(),
+            "Running GPU sphere-light test kernel"
+        );
+
+        GPUSphereLightTestResult result{};
+        check_cuda(
+            cudaMemcpy(
+                &result,
+                device_result,
+                sizeof(result),
+                cudaMemcpyDeviceToHost
+            ),
+            "Copying GPU sphere-light test result"
+        );
+
+        const auto matches = [](float actual, real expected) {
+            return std::fabs(actual - expected) <=
+                1e-4 * std::fmax(1.0, std::fabs(expected));
+        };
+
+        if (
+            result.generation_failures != 0 ||
+            result.sphere_samples == 0 ||
+            result.quad_samples == 0 ||
+            !matches(
+                result.sphere_direction_pdf,
+                expected_sphere_pdf
+            ) ||
+            !matches(
+                result.quad_direction_pdf,
+                expected_quad_pdf
+            ) ||
+            result.miss_pdf != 0.0f
+        ) {
+            throw std::runtime_error(
+                "GPU sphere/quad light PDFs or generation differ from CPU."
+            );
+        }
+
+        check_cuda(
+            cudaFree(device_result),
+            "Freeing GPU sphere-light test result"
+        );
+        device_result = nullptr;
+        free_gpu_scene(device_scene);
+    } catch (...) {
+        if (device_result != nullptr) {
+            cudaFree(device_result);
+        }
+        free_gpu_scene(device_scene);
+        throw;
+    }
+
+    std::cout
+        << "[PASS] Sphere and quad light PDFs/generation; "
+        << "unsupported emissive primitives rejected\n";
 }
 
 struct GPUHitComparison {
@@ -1462,6 +2002,32 @@ __global__ void sphere_intersection_test_kernel(
     results[index] = result;
 }
 
+__global__ void moving_sphere_bvh_test_kernel(
+    const GPUBvhNode* nodes,
+    const GPUPrimitive* primitives,
+    int node_count,
+    int primitive_count,
+    const GPURay* rays,
+    GPUTraversalResult* results,
+    int ray_count
+) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (index >= ray_count) {
+        return;
+    }
+
+    results[index] = gpu_bvh_hit(
+        nodes,
+        primitives,
+        node_count,
+        primitive_count,
+        rays[index],
+        0.001f,
+        100.0f
+    );
+}
+
 __global__ void triangle_intersection_test_kernel(
     const GPUPrimitive* primitives,
     const GPUTriangleTestInput* tests,
@@ -1843,82 +2409,7 @@ __global__ void compare_bvh_and_linear_kernel(
         }
     }
 
-    // 3. Print detailed information for Ray 84.
-    if (index == 84) {
-        printf(
-            "\n========== RAY 84 DIAGNOSTIC ==========\n"
-        );
-
-        printf(
-            "Origin: (%f, %f, %f)\n",
-            ray.origin_x,
-            ray.origin_y,
-            ray.origin_z
-        );
-
-        printf(
-            "Direction: (%f, %f, %f)\n",
-            ray.direction_x,
-            ray.direction_y,
-            ray.direction_z
-        );
-
-        printf(
-            "BVH hit: %d, primitive: %d, t: %.9f\n",
-            bvh_result.hit,
-            bvh_result.primitive_index,
-            bvh_result.t
-        );
-
-        printf(
-            "Linear hit: %d, primitive: %d, t: %.9f\n",
-            linear_hit,
-            linear_primitive_index,
-            linear_t
-        );
-
-        if (bvh_result.primitive_index >= 0 &&
-            bvh_result.primitive_index < primitive_count) {
-
-            const GPUPrimitive& p =
-                primitives[bvh_result.primitive_index];
-
-            printf(
-                "BVH primitive type: %d\n",
-                static_cast<int>(p.type)
-            );
-
-            printf(
-                "BVH bounds: min=(%f,%f,%f), max=(%f,%f,%f)\n",
-                p.min_x, p.min_y, p.min_z,
-                p.max_x, p.max_y, p.max_z
-            );
-        }
-
-        if (linear_primitive_index >= 0 &&
-            linear_primitive_index < primitive_count) {
-
-            const GPUPrimitive& p =
-                primitives[linear_primitive_index];
-
-            printf(
-                "Linear primitive type: %d\n",
-                static_cast<int>(p.type)
-            );
-
-            printf(
-                "Linear bounds: min=(%f,%f,%f), max=(%f,%f,%f)\n",
-                p.min_x, p.min_y, p.min_z,
-                p.max_x, p.max_y, p.max_z
-            );
-        }
-
-        printf(
-            "=======================================\n"
-        );
-    }
-
-    // 4. Store both results.
+    // Store both results.
     GPUHitComparison comparison{};
 
     comparison.bvh_hit = bvh_result.hit;
@@ -1956,12 +2447,18 @@ void render_gpu_scene(
         scene.medium_boundary_primitives,
         scene.materials,
         scene.light_indices,
+        scene.textures,
+        scene.texture_pixels,
+        scene.perlin_data,
         static_cast<int>(scene.bvh_node_count),
         static_cast<int>(scene.primitive_count),
         static_cast<int>(scene.medium_count),
         static_cast<int>(scene.medium_boundary_primitive_count),
         static_cast<int>(scene.material_count),
         static_cast<int>(scene.light_count),
+        static_cast<int>(scene.texture_count),
+        static_cast<int>(scene.texture_pixel_count),
+        static_cast<int>(scene.perlin_count),
         device_pixels
     );
 
@@ -2126,6 +2623,8 @@ void compare_gpu_bvh_to_linear(
             hit_mismatches <= 5 &&
             (
                 result.bvh_hit != result.linear_hit ||
+                result.bvh_primitive_index !=
+                    result.linear_primitive_index ||
                 (
                     result.bvh_hit &&
                     result.linear_hit &&
@@ -2167,6 +2666,17 @@ void compare_gpu_bvh_to_linear(
         cudaFree(device_results),
         "Freeing diagnostic results"
     );
+
+    if (
+        hit_mismatches != 0 ||
+        distance_mismatches != 0 ||
+        primitive_mismatches != 0 ||
+        stack_overflows != 0
+    ) {
+        throw std::runtime_error(
+            "GPU BVH and linear intersections do not agree."
+        );
+    }
 }
 
 
@@ -2606,6 +3116,194 @@ void run_gpu_sphere_intersection_tests() {
     }
 }
 
+void run_gpu_moving_sphere_tests() {
+    const auto material = make_shared<Lambertian>(
+        Color(0.4, 0.6, 0.8)
+    );
+
+    shared_ptr<Hittable> moving_sphere = make_shared<Sphere>(
+        Point3(0, 0, 0),
+        Point3(2, 0, 0),
+        0.5,
+        material
+    );
+    moving_sphere = make_shared<RotateY>(
+        moving_sphere,
+        90.0
+    );
+    moving_sphere = make_shared<Translate>(
+        moving_sphere,
+        Vec3(10, 0, 0)
+    );
+
+    HittableList world;
+    world.add(moving_sphere);
+
+    const GPUScene scene = build_gpu_scene_from_list(world);
+    if (scene.primitives.size() != 1) {
+        throw std::runtime_error(
+            "Moving-sphere test scene should contain one primitive."
+        );
+    }
+
+    ConstantMedium moving_sphere_medium(
+        moving_sphere,
+        1000.0,
+        Color(0.9, 0.95, 1.0)
+    );
+    GPUScene medium_scene{};
+    const GPUMedium gpu_medium = add_medium_to_gpu_scene(
+        medium_scene,
+        moving_sphere_medium
+    );
+
+    if (
+        std::fabs(gpu_medium.center_x - 10.0f) > 1e-4f ||
+        std::fabs(gpu_medium.center_z) > 1e-4f ||
+        std::fabs(gpu_medium.center_velocity_x) > 1e-4f ||
+        std::fabs(gpu_medium.center_velocity_z + 2.0f) > 1e-4f
+    ) {
+        throw std::runtime_error(
+            "Moving-sphere medium boundary lost its transform or velocity."
+        );
+    }
+
+    const std::vector<GPURay> rays = {
+        {10.0f, 0.0f, -3.0f, 0.0f, 0.0f, 1.0f, 0.0f},
+        {10.0f, 0.0f, -3.0f, 0.0f, 0.0f, 1.0f, 0.5f},
+        {10.0f, 0.0f, -3.0f, 0.0f, 0.0f, 1.0f, 1.0f}
+    };
+
+    GPUDeviceScene device_scene = upload_gpu_scene(scene);
+    GPURay* device_rays = nullptr;
+    GPUTraversalResult* device_results = nullptr;
+
+    try {
+        check_cuda(
+            cudaMalloc(
+                reinterpret_cast<void**>(&device_rays),
+                rays.size() * sizeof(GPURay)
+            ),
+            "Allocating moving-sphere test rays"
+        );
+        check_cuda(
+            cudaMalloc(
+                reinterpret_cast<void**>(&device_results),
+                rays.size() * sizeof(GPUTraversalResult)
+            ),
+            "Allocating moving-sphere test results"
+        );
+        check_cuda(
+            cudaMemcpy(
+                device_rays,
+                rays.data(),
+                rays.size() * sizeof(GPURay),
+                cudaMemcpyHostToDevice
+            ),
+            "Copying moving-sphere test rays"
+        );
+
+        constexpr int threads_per_block = 32;
+        const int ray_count = static_cast<int>(rays.size());
+        const int blocks =
+            (ray_count + threads_per_block - 1) /
+            threads_per_block;
+
+        moving_sphere_bvh_test_kernel<<<blocks, threads_per_block>>>(
+            device_scene.bvh_nodes,
+            device_scene.primitives,
+            static_cast<int>(device_scene.bvh_node_count),
+            static_cast<int>(device_scene.primitive_count),
+            device_rays,
+            device_results,
+            ray_count
+        );
+
+        check_cuda(
+            cudaGetLastError(),
+            "Launching moving-sphere test kernel"
+        );
+        check_cuda(
+            cudaDeviceSynchronize(),
+            "Running moving-sphere test kernel"
+        );
+
+        std::vector<GPUTraversalResult> results(rays.size());
+        check_cuda(
+            cudaMemcpy(
+                results.data(),
+                device_results,
+                results.size() * sizeof(GPUTraversalResult),
+                cudaMemcpyDeviceToHost
+            ),
+            "Copying moving-sphere test results"
+        );
+
+        for (size_t i = 0; i < rays.size(); ++i) {
+            const GPURay& gpu_ray = rays[i];
+            const Ray cpu_ray(
+                Point3(
+                    gpu_ray.origin_x,
+                    gpu_ray.origin_y,
+                    gpu_ray.origin_z
+                ),
+                Vec3(
+                    gpu_ray.direction_x,
+                    gpu_ray.direction_y,
+                    gpu_ray.direction_z
+                ),
+                gpu_ray.time
+            );
+
+            HitRecord cpu_hit;
+            const bool cpu_did_hit = world.hit(
+                cpu_ray,
+                Interval(0.001, 100.0),
+                cpu_hit
+            );
+            const GPUTraversalResult& gpu_hit = results[i];
+
+            if (
+                !cpu_did_hit ||
+                !gpu_hit.hit ||
+                std::fabs(cpu_hit.t - gpu_hit.t) > 1e-4 ||
+                std::fabs(cpu_hit.p.x() - gpu_hit.position_x) > 1e-4 ||
+                std::fabs(cpu_hit.p.y() - gpu_hit.position_y) > 1e-4 ||
+                std::fabs(cpu_hit.p.z() - gpu_hit.position_z) > 1e-4
+            ) {
+                throw std::runtime_error(
+                    "CPU/GPU moving-sphere intersection mismatch at ray time " +
+                    std::to_string(gpu_ray.time) + "."
+                );
+            }
+        }
+
+        check_cuda(
+            cudaFree(device_rays),
+            "Freeing moving-sphere test rays"
+        );
+        device_rays = nullptr;
+        check_cuda(
+            cudaFree(device_results),
+            "Freeing moving-sphere test results"
+        );
+        device_results = nullptr;
+        free_gpu_scene(device_scene);
+    } catch (...) {
+        if (device_rays != nullptr) {
+            cudaFree(device_rays);
+        }
+        if (device_results != nullptr) {
+            cudaFree(device_results);
+        }
+        free_gpu_scene(device_scene);
+        throw;
+    }
+
+    std::cout
+        << "[PASS] Moving sphere at ray times 0, 0.5, and 1\n";
+}
+
 // --------------------------------------------------
 // GPU constant-medium test structures.
 // --------------------------------------------------
@@ -2684,12 +3382,130 @@ __global__ void gpu_medium_test_kernel(
     results[index] = result;
 }
 
+void run_gpu_medium_boundary_conversion_tests() {
+    const auto material = make_shared<Lambertian>(
+        Color(0.8, 0.8, 0.8)
+    );
+
+    auto sphere_list = make_shared<HittableList>();
+    sphere_list->add(make_shared<Sphere>(
+        Point3(0, 0, 0),
+        1.0,
+        material
+    ));
+
+    const std::vector<shared_ptr<Hittable>> boundaries = {
+        make_shared<Quad>(
+            Point3(-1, -1, 0),
+            Vec3(2, 0, 0),
+            Vec3(0, 2, 0),
+            material
+        ),
+        make_shared<Triangle>(
+            Point3(-1, -1, 0),
+            Point3(1, -1, 0),
+            Point3(0, 1, 0),
+            material
+        ),
+        make_shared<Sphere>(Point3(0, 0, 0), 1.0, material),
+        sphere_list,
+        make_shared<Cone>(Point3(0, 0, 0), 1.0, 2.0, material),
+        make_shared<Cylinder>(Point3(0, 0, 0), 1.0, 2.0, material),
+        make_shared<Hyperboloid>(Point3(0, 0, 0), 1.0, 2.0, material),
+        make_shared<HyperbolicParaboloid>(
+            Point3(0, 0, 0), 1.0, 2.0, material
+        ),
+        make_shared<Torus>(Point3(0, 0, 0), 1.0, 0.25, material),
+        make_shared<BohemianDome>(Point3(0, 0, 0), 1.0, material),
+        make_shared<ChairSurface>(
+            Point3(0, 0, 0), 1.0, 1.0, 1.0, material
+        ),
+        make_shared<KummerSurface>(
+            Point3(0, 0, 0), 1.0, 1.0, material
+        ),
+        make_shared<RomanSurface>(
+            Point3(0, 0, 0), 1.0, material
+        ),
+        make_shared<GoursatSurface>(
+            Point3(0, 0, 0), 1.0, 1.0, 1.0, 1.0, material
+        ),
+        make_shared<TangleCube>(Point3(0, 0, 0), 1.0, material)
+    };
+
+    const GPUPrimitiveType expected_types[] = {
+        GPUPrimitiveType::Quad,
+        GPUPrimitiveType::Triangle,
+        GPUPrimitiveType::Sphere,
+        GPUPrimitiveType::Sphere,
+        GPUPrimitiveType::Cone,
+        GPUPrimitiveType::Cylinder,
+        GPUPrimitiveType::Hyperboloid,
+        GPUPrimitiveType::HyperbolicParaboloid,
+        GPUPrimitiveType::Torus,
+        GPUPrimitiveType::BohemianDome,
+        GPUPrimitiveType::ChairSurface,
+        GPUPrimitiveType::KummerSurface,
+        GPUPrimitiveType::RomanSurface,
+        GPUPrimitiveType::GoursatSurface,
+        GPUPrimitiveType::TangleCube
+    };
+
+    const int expected_boundary_counts[] = {
+        1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+    };
+
+    for (size_t i = 0; i < boundaries.size(); ++i) {
+        GPUScene scene;
+        ConstantMedium medium(
+            boundaries[i],
+            1.0,
+            Color(0.8, 0.8, 0.8)
+        );
+
+        const GPUMedium gpu_medium =
+            add_medium_to_gpu_scene(scene, medium);
+
+        if (
+            gpu_medium.boundary_count !=
+            expected_boundary_counts[i]
+        ) {
+            throw std::runtime_error(
+                "GPU medium boundary conversion produced an "
+                "unexpected primitive count."
+            );
+        }
+
+        if (gpu_medium.boundary_count > 0) {
+            if (
+                scene.medium_boundary_primitives.size() !=
+                    static_cast<size_t>(gpu_medium.boundary_count) ||
+                scene.medium_boundary_primitives[0].type !=
+                    expected_types[i]
+            ) {
+                throw std::runtime_error(
+                    "GPU medium boundary conversion changed the "
+                    "primitive type."
+                );
+            }
+        } else if (gpu_medium.radius != 1.0f) {
+            throw std::runtime_error(
+                "GPU sphere medium boundary conversion failed."
+            );
+        }
+    }
+
+    std::cout
+        << "[PASS] All built-in primitive types convert as medium boundaries\n";
+}
+
 
 // --------------------------------------------------
 // GPU constant-medium tests.
 // --------------------------------------------------
 
 void run_gpu_medium_tests() {
+    run_gpu_medium_boundary_conversion_tests();
+
     constexpr unsigned int initial_seed = 12345u;
 
     constexpr float high_density_neg_inverse = -0.001f;
@@ -2719,14 +3535,19 @@ void run_gpu_medium_tests() {
         medium_material_index
     };
 
+    GPUMedium moving_sphere_medium = high_density_medium;
+    moving_sphere_medium.center_velocity_x = 2.0f;
+
     auto box_material = make_shared<Lambertian>(
         Color(0.8, 0.8, 0.8)
     );
 
-    shared_ptr<Hittable> transformed_box = box(
-        Point3(-1, -1, -1),
-        Point3(1, 1, 1),
-        box_material
+    shared_ptr<Hittable> transformed_box = make_shared<BvhNode>(
+        *box(
+            Point3(-1, -1, -1),
+            Point3(1, 1, 1),
+            box_material
+        )
     );
 
     transformed_box = make_shared<RotateY>(
@@ -2758,6 +3579,40 @@ void run_gpu_medium_tests() {
     }
 
     box_medium.material_index = medium_material_index;
+
+    auto cylinder_boundary = make_shared<Cylinder>(
+        Point3(0, 0, 0),
+        1.0,
+        2.0,
+        box_material
+    );
+    ConstantMedium cylinder_medium_object(
+        cylinder_boundary,
+        1000.0,
+        Color(0.9, 0.95, 1.0)
+    );
+    GPUMedium cylinder_medium = add_medium_to_gpu_scene(
+        box_medium_scene,
+        cylinder_medium_object
+    );
+    cylinder_medium.material_index = medium_material_index;
+
+    auto torus_boundary = make_shared<Torus>(
+        Point3(0, 0, 0),
+        1.0,
+        0.25,
+        box_material
+    );
+    ConstantMedium torus_medium_object(
+        torus_boundary,
+        1000.0,
+        Color(0.9, 0.95, 1.0)
+    );
+    GPUMedium torus_medium = add_medium_to_gpu_scene(
+        box_medium_scene,
+        torus_medium_object
+    );
+    torus_medium.material_index = medium_material_index;
 
     shared_ptr<Hittable> rotated_sphere = make_shared<Sphere>(
         Point3(1, 0, 0),
@@ -2797,7 +3652,10 @@ void run_gpu_medium_tests() {
         "Medium event inside clipped ray interval",
         "Free-flight distance exceeds medium",
         "Medium event inside transformed box",
-        "Medium event inside transformed sphere"
+        "Medium event inside cylinder boundary",
+        "Medium event inside torus boundary",
+        "Medium event inside transformed sphere",
+        "Moving-sphere medium boundary at ray time 1"
     };
 
     const std::vector<GPUMediumTestInput> tests = {
@@ -2906,6 +3764,30 @@ void run_gpu_medium_tests() {
             1,
             1
         },
+        {
+            GPURay{
+                0.0f, 1.0f, -3.0f,
+                0.0f, 0.0f, 1.0f
+            },
+            cylinder_medium,
+            0.001f,
+            100.0f,
+            initial_seed,
+            1,
+            1
+        },
+        {
+            GPURay{
+                -3.0f, 0.0f, 0.0f,
+                1.0f, 0.0f, 0.0f
+            },
+            torus_medium,
+            0.001f,
+            100.0f,
+            initial_seed,
+            1,
+            1
+        },
 
         // The rotated sphere center is (0, 0, -1), then translated to (4, 0, -1).
         {
@@ -2914,6 +3796,21 @@ void run_gpu_medium_tests() {
                 0.0f, 0.0f, 1.0f
             },
             sphere_medium,
+            0.001f,
+            100.0f,
+            initial_seed,
+            1,
+            1
+        },
+
+        // The sphere center has moved two units along x at ray time 1.
+        {
+            GPURay{
+                2.0f, 0.0f, -3.0f,
+                0.0f, 0.0f, 1.0f,
+                1.0f
+            },
+            moving_sphere_medium,
             0.001f,
             100.0f,
             initial_seed,
@@ -5565,6 +6462,166 @@ void run_gpu_quadric_intersection_tests() {
     );
 }
 
+void run_specular_path_parity_case(
+    const std::string& name,
+    const HittableList& world,
+    const HittableList& lights,
+    Camera& camera,
+    const Color& expected
+) {
+    GPUDeviceScene device_scene{};
+    GPUColor* device_pixel = nullptr;
+    float* cpu_pixel = nullptr;
+
+    try {
+        camera.render_initialized(world, lights);
+
+        int width = 0;
+        int height = 0;
+        int channels = 0;
+        cpu_pixel = stbi_loadf(
+            "cool.hdr",
+            &width,
+            &height,
+            &channels,
+            3
+        );
+
+        if (cpu_pixel == nullptr || width != 1 || height != 1) {
+            throw std::runtime_error(
+                "Could not read the CPU specular-path test pixel."
+            );
+        }
+
+        const GPUScene host_scene =
+            build_gpu_scene_from_list(world);
+        device_scene = upload_gpu_scene(host_scene);
+
+        check_cuda(
+            cudaMalloc(
+                reinterpret_cast<void**>(&device_pixel),
+                sizeof(GPUColor)
+            ),
+            "Allocating specular-path test pixel"
+        );
+
+        const GPUCamera gpu_camera = build_gpu_camera(camera);
+        render_gpu_scene(gpu_camera, device_scene, device_pixel, 1);
+
+        GPUColor gpu_pixel{};
+        check_cuda(
+            cudaMemcpy(
+                &gpu_pixel,
+                device_pixel,
+                sizeof(GPUColor),
+                cudaMemcpyDeviceToHost
+            ),
+            "Copying specular-path test pixel"
+        );
+
+        constexpr float tolerance = 4e-3f;
+        const float expected_channels[3] = {
+            static_cast<float>(expected.r()),
+            static_cast<float>(expected.g()),
+            static_cast<float>(expected.b())
+        };
+        const float gpu_channels[3] = {
+            gpu_pixel.r,
+            gpu_pixel.g,
+            gpu_pixel.b
+        };
+
+        for (int channel = 0; channel < 3; ++channel) {
+            if (
+                !std::isfinite(cpu_pixel[channel]) ||
+                !std::isfinite(gpu_channels[channel]) ||
+                std::fabs(cpu_pixel[channel] - expected_channels[channel]) >
+                    tolerance ||
+                std::fabs(gpu_channels[channel] - expected_channels[channel]) >
+                    tolerance
+            ) {
+                throw std::runtime_error(
+                    "CPU/GPU specular path mismatch in " + name + "."
+                );
+            }
+        }
+
+        stbi_image_free(cpu_pixel);
+        cpu_pixel = nullptr;
+
+        check_cuda(
+            cudaFree(device_pixel),
+            "Freeing specular-path test pixel"
+        );
+        device_pixel = nullptr;
+
+        free_gpu_scene(device_scene);
+    } catch (...) {
+        if (cpu_pixel != nullptr) {
+            stbi_image_free(cpu_pixel);
+        }
+        if (device_pixel != nullptr) {
+            cudaFree(device_pixel);
+        }
+        free_gpu_scene(device_scene);
+        throw;
+    }
+}
+
+void run_specular_path_parity_tests() {
+    Camera camera;
+    camera.config.aspect_ratio = 1.0;
+    camera.config.image_width = 1;
+    camera.config.samples_per_pixel = 1;
+    camera.config.max_ray_bounces = 4;
+    camera.config.vfov = 0.0;
+    camera.config.lookfrom = Point3(0, 0, -3);
+    camera.config.lookat = Point3(0, 0, 0);
+    camera.config.background = Color(0.8, 0.6, 0.4);
+    camera.initialize();
+
+    HittableList lights;
+
+    HittableList metal_world;
+    const Color metal_albedo(0.25, 0.5, 0.75);
+    metal_world.add(make_shared<Quad>(
+        Point3(-10, -10, 0),
+        Vec3(20, 0, 0),
+        Vec3(0, 20, 0),
+        make_shared<Metal>(metal_albedo, 0.0)
+    ));
+
+    run_specular_path_parity_case(
+        "metal attenuation",
+        metal_world,
+        lights,
+        camera,
+        Color(
+            metal_albedo.r() * camera.config.background.r(),
+            metal_albedo.g() * camera.config.background.g(),
+            metal_albedo.b() * camera.config.background.b()
+        )
+    );
+
+    HittableList dielectric_world;
+    dielectric_world.add(make_shared<Sphere>(
+        Point3(0, 0, 0),
+        1.0,
+        make_shared<Dielectric>(1.0)
+    ));
+
+    run_specular_path_parity_case(
+        "dielectric continuation through both boundaries",
+        dielectric_world,
+        lights,
+        camera,
+        camera.config.background
+    );
+
+    std::cout
+        << "[PASS] CPU/GPU metal attenuation and dielectric path continuation\n";
+}
+
 void run_constant_medium_render_comparison() {
     constexpr int image_width = 128;
     constexpr int image_height = 128;
@@ -5917,6 +6974,10 @@ int main(int argc, char* argv[]) {
 
     try {
         run_gpu_scene_graph_conversion_tests();
+        run_gpu_texture_tests();
+        run_gpu_sphere_light_tests();
+        run_gpu_moving_sphere_tests();
+        run_specular_path_parity_tests();
 
         if (argc == 2) {
             run_gpu_medium_tests();

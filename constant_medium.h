@@ -71,6 +71,8 @@ class ConstantMedium : public Hittable {
             rec.p = r.at(rec.t);
             rec.normal = Vec3(1, 0, 0); // arbitrary
             rec.front_face = true; // arbitrary
+            rec.u = 0;
+            rec.v = 0;
             rec.mat = phase_function;
 
             return true;

@@ -414,6 +414,216 @@ __device__ inline void gpu_quad_pdf_generate(
     direction_z = point_z - pdf.origin_z;
 }
 
+__device__ inline bool gpu_is_sampleable_light(
+    const GPUPrimitive& primitive
+) {
+    return
+        primitive.type == GPUPrimitiveType::Quad ||
+        primitive.type == GPUPrimitiveType::Sphere;
+}
+
+__device__ inline float gpu_sphere_light_pdf_value_local(
+    const GPUPrimitive& primitive,
+    const GPUHittablePdf& pdf,
+    float direction_x,
+    float direction_y,
+    float direction_z
+) {
+    constexpr float epsilon = 1e-8f;
+    constexpr float pi = 3.14159265358979323846f;
+
+    const float radius = primitive.parameters[3];
+    if (radius <= 0.0f) {
+        return 0.0f;
+    }
+
+    const float center_x = primitive.parameters[0];
+    const float center_y = primitive.parameters[1];
+    const float center_z = primitive.parameters[2];
+
+    const float to_center_x = center_x - pdf.origin_x;
+    const float to_center_y = center_y - pdf.origin_y;
+    const float to_center_z = center_z - pdf.origin_z;
+
+    const float direction_length_squared =
+        direction_x * direction_x +
+        direction_y * direction_y +
+        direction_z * direction_z;
+
+    if (direction_length_squared <= epsilon * epsilon) {
+        return 0.0f;
+    }
+
+    const float half_b =
+        direction_x * to_center_x +
+        direction_y * to_center_y +
+        direction_z * to_center_z;
+
+    const float center_distance_squared =
+        to_center_x * to_center_x +
+        to_center_y * to_center_y +
+        to_center_z * to_center_z;
+
+    const float c =
+        center_distance_squared - radius * radius;
+    const float discriminant =
+        half_b * half_b - direction_length_squared * c;
+
+    if (discriminant < 0.0f) {
+        return 0.0f;
+    }
+
+    const float root = sqrtf(discriminant);
+    const float near_t =
+        (half_b - root) / direction_length_squared;
+    const float far_t =
+        (half_b + root) / direction_length_squared;
+
+    if (near_t <= 0.001f && far_t <= 0.001f) {
+        return 0.0f;
+    }
+
+    if (center_distance_squared < radius * radius) {
+        return 1.0f / (4.0f * pi);
+    }
+
+    const float cos_theta_max = sqrtf(fmaxf(
+        0.0f,
+        1.0f - radius * radius / center_distance_squared
+    ));
+    const float solid_angle =
+        2.0f * pi * (1.0f - cos_theta_max);
+
+    return solid_angle > epsilon ? 1.0f / solid_angle : 0.0f;
+}
+
+__device__ inline float gpu_sphere_light_pdf_value(
+    const GPUPrimitive& primitive,
+    const GPUHittablePdf& pdf,
+    float direction_x,
+    float direction_y,
+    float direction_z
+) {
+    if (primitive.type != GPUPrimitiveType::Sphere) {
+        return 0.0f;
+    }
+
+    const GPURay local_ray = gpu_primitive_to_local_ray(
+        primitive,
+        GPURay{
+            pdf.origin_x,
+            pdf.origin_y,
+            pdf.origin_z,
+            direction_x,
+            direction_y,
+            direction_z,
+            0.0f
+        }
+    );
+
+    return gpu_sphere_light_pdf_value_local(
+        primitive,
+        GPUHittablePdf{
+            local_ray.origin_x,
+            local_ray.origin_y,
+            local_ray.origin_z
+        },
+        local_ray.direction_x,
+        local_ray.direction_y,
+        local_ray.direction_z
+    );
+}
+
+__device__ inline bool gpu_sphere_light_pdf_generate(
+    const GPUPrimitive& primitive,
+    const GPUHittablePdf& pdf,
+    unsigned int& seed,
+    float& direction_x,
+    float& direction_y,
+    float& direction_z
+) {
+    constexpr float pi = 3.14159265358979323846f;
+
+    direction_x = 0.0f;
+    direction_y = 0.0f;
+    direction_z = 0.0f;
+
+    if (
+        primitive.type != GPUPrimitiveType::Sphere ||
+        primitive.parameters[3] <= 0.0f
+    ) {
+        return false;
+    }
+
+    const GPURay local_ray = gpu_primitive_to_local_ray(
+        primitive,
+        GPURay{
+            pdf.origin_x,
+            pdf.origin_y,
+            pdf.origin_z,
+            0.0f,
+            0.0f,
+            0.0f,
+            0.0f
+        }
+    );
+
+    const float to_center_x =
+        primitive.parameters[0] - local_ray.origin_x;
+    const float to_center_y =
+        primitive.parameters[1] - local_ray.origin_y;
+    const float to_center_z =
+        primitive.parameters[2] - local_ray.origin_z;
+
+    const float center_distance_squared =
+        to_center_x * to_center_x +
+        to_center_y * to_center_y +
+        to_center_z * to_center_z;
+    const float radius = primitive.parameters[3];
+    const float radius_squared = radius * radius;
+
+    GPUVec3 local_direction{};
+
+    if (center_distance_squared < radius_squared) {
+        local_direction = gpu_random_unit_vector(seed);
+    } else {
+        const float cos_theta_max = sqrtf(fmaxf(
+            0.0f,
+            1.0f - radius_squared / center_distance_squared
+        ));
+        const float r1 = gpu_random_float(seed);
+        const float r2 = gpu_random_float(seed);
+        const float z =
+            1.0f + r2 * (cos_theta_max - 1.0f);
+        const float phi = 2.0f * pi * r1;
+        const float radial = sqrtf(fmaxf(0.0f, 1.0f - z * z));
+
+        const GPUOnb basis(GPUVec3{
+            to_center_x,
+            to_center_y,
+            to_center_z
+        });
+
+        local_direction = basis.transform(GPUVec3{
+            cosf(phi) * radial,
+            sinf(phi) * radial,
+            z
+        });
+    }
+
+    direction_x = local_direction.x;
+    direction_y = local_direction.y;
+    direction_z = local_direction.z;
+
+    gpu_primitive_vector_to_world(
+        primitive,
+        direction_x,
+        direction_z
+    );
+
+    return true;
+}
+
 
 __device__ inline float gpu_hittable_pdf_value(
     const GPUPrimitive* primitives,
@@ -433,27 +643,46 @@ __device__ inline float gpu_hittable_pdf_value(
     }
 
     float total_pdf = 0.0f;
+    int sampleable_light_count = 0;
 
     for (int i = 0; i < light_count; i++) {
         int primitive_index = light_indices[i];
 
-        const GPUPrimitive& primitive =
-            primitives[primitive_index];
-
-        if (primitive.type != GPUPrimitiveType::Quad) {
+        if (primitive_index < 0) {
             continue;
         }
 
-        total_pdf += gpu_quad_pdf_value(
-            primitive,
-            pdf,
-            direction_x,
-            direction_y,
-            direction_z
-        );
+        const GPUPrimitive& primitive =
+            primitives[primitive_index];
+
+        if (!gpu_is_sampleable_light(primitive)) {
+            continue;
+        }
+
+        sampleable_light_count++;
+
+        if (primitive.type == GPUPrimitiveType::Quad) {
+            total_pdf += gpu_quad_pdf_value(
+                primitive,
+                pdf,
+                direction_x,
+                direction_y,
+                direction_z
+            );
+        } else {
+            total_pdf += gpu_sphere_light_pdf_value(
+                primitive,
+                pdf,
+                direction_x,
+                direction_y,
+                direction_z
+            );
+        }
     }
 
-    return total_pdf / static_cast<float>(light_count);
+    return sampleable_light_count > 0
+        ? total_pdf / static_cast<float>(sampleable_light_count)
+        : 0.0f;
 }
 
 __device__ inline bool gpu_hittable_pdf_generate(
@@ -477,33 +706,71 @@ __device__ inline bool gpu_hittable_pdf_generate(
         return false;
     }
 
-    // Uniformly select one light.
-    int selected_light = static_cast<int>(
-        gpu_random_float(seed) * light_count
-    );
+    int sampleable_light_count = 0;
+    for (int i = 0; i < light_count; ++i) {
+        const int primitive_index = light_indices[i];
+        if (
+            primitive_index >= 0 &&
+            gpu_is_sampleable_light(primitives[primitive_index])
+        ) {
+            sampleable_light_count++;
+        }
+    }
 
-    int primitive_index = light_indices[selected_light];
-
-    const GPUPrimitive& primitive =
-        primitives[primitive_index];
-
-    if (primitive.type != GPUPrimitiveType::Quad) {
+    if (sampleable_light_count == 0) {
         direction_x = 0.0f;
         direction_y = 0.0f;
         direction_z = 0.0f;
         return false;
     }
 
-    gpu_quad_pdf_generate(
-        primitive,
-        pdf,
-        seed,
-        direction_x,
-        direction_y,
-        direction_z
+    const int selected_light = static_cast<int>(
+        gpu_random_float(seed) * sampleable_light_count
     );
+    int sampleable_index = 0;
 
-    return true;
+    for (int i = 0; i < light_count; ++i) {
+        const int primitive_index = light_indices[i];
+        if (
+            primitive_index < 0 ||
+            !gpu_is_sampleable_light(primitives[primitive_index])
+        ) {
+            continue;
+        }
+
+        if (sampleable_index == selected_light) {
+            const GPUPrimitive& primitive =
+                primitives[primitive_index];
+
+            if (primitive.type == GPUPrimitiveType::Quad) {
+                gpu_quad_pdf_generate(
+                    primitive,
+                    pdf,
+                    seed,
+                    direction_x,
+                    direction_y,
+                    direction_z
+                );
+                return true;
+            }
+
+            return gpu_sphere_light_pdf_generate(
+                primitive,
+                pdf,
+                seed,
+                direction_x,
+                direction_y,
+                direction_z
+            );
+        }
+
+        sampleable_index++;
+    }
+
+    direction_x = 0.0f;
+    direction_y = 0.0f;
+    direction_z = 0.0f;
+    return false;
 }
 
 __device__ inline float gpu_ggx_distribution(

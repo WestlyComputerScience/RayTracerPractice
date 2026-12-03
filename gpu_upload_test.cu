@@ -176,9 +176,15 @@ void test_gpu_scene_render(const GPUDeviceScene& device_scene) {
         device_scene.bvh_nodes,
         device_scene.primitives,
         device_scene.materials,
+        device_scene.textures,
+        device_scene.texture_pixels,
+        device_scene.perlin_data,
         static_cast<int>(device_scene.bvh_node_count),
         static_cast<int>(device_scene.primitive_count),
         static_cast<int>(device_scene.material_count),
+        static_cast<int>(device_scene.texture_count),
+        static_cast<int>(device_scene.texture_pixel_count),
+        static_cast<int>(device_scene.perlin_count),
         device_pixels
     );
 
@@ -378,9 +384,15 @@ void test_gpu_scene_render(const GPUDeviceScene& device_scene) {
         device_scene.bvh_nodes,
         device_scene.primitives,
         device_scene.materials,
+        device_scene.textures,
+        device_scene.texture_pixels,
+        device_scene.perlin_data,
         static_cast<int>(device_scene.bvh_node_count),
         static_cast<int>(device_scene.primitive_count),
         static_cast<int>(device_scene.material_count),
+        static_cast<int>(device_scene.texture_count),
+        static_cast<int>(device_scene.texture_pixel_count),
+        static_cast<int>(device_scene.perlin_count),
         device_pixels
     );
 
@@ -589,10 +601,22 @@ void test_gpu_depth_of_field() {
             gpu_camera,
             device_scene.bvh_nodes,
             device_scene.primitives,
+            device_scene.media,
+            device_scene.medium_boundary_primitives,
             device_scene.materials,
+            device_scene.light_indices,
+            device_scene.textures,
+            device_scene.texture_pixels,
+            device_scene.perlin_data,
             static_cast<int>(device_scene.bvh_node_count),
             static_cast<int>(device_scene.primitive_count),
+            static_cast<int>(device_scene.medium_count),
+            static_cast<int>(device_scene.medium_boundary_primitive_count),
             static_cast<int>(device_scene.material_count),
+            static_cast<int>(device_scene.light_count),
+            static_cast<int>(device_scene.texture_count),
+            static_cast<int>(device_scene.texture_pixel_count),
+            static_cast<int>(device_scene.perlin_count),
             device_pixels
         );
 

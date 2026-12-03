@@ -64,13 +64,16 @@ struct GPUMedium {
     float radius;
 
     // boundary_count == 0 means an analytic sphere boundary.
-    // Otherwise, this medium references a range of Quad faces.
+    // Otherwise, this medium references a range of GPU boundary primitives.
     int boundary_start;
     int boundary_count;
 
     float neg_inv_density;
 
     int material_index;
+    float center_velocity_x;
+    float center_velocity_y;
+    float center_velocity_z;
 };
 
 // GPU material types.
@@ -81,6 +84,45 @@ enum class GPUMaterialType : uint32_t {
     DiffuseLight,
     Isotropic,
     GGX
+};
+
+enum class GPUTextureType : uint32_t {
+    SolidColor,
+    Checker,
+    Image,
+    Noise
+};
+
+struct GPUTexture {
+    GPUTextureType type;
+
+    float red;
+    float green;
+    float blue;
+
+    float scale;
+
+    int even_texture_index;
+    int odd_texture_index;
+
+    int image_pixel_start;
+    int image_width;
+    int image_height;
+
+    int perlin_index;
+};
+
+struct GPUTexturePixel {
+    uint8_t red;
+    uint8_t green;
+    uint8_t blue;
+};
+
+struct GPUPerlin {
+    float random_vectors[256 * 3];
+    int perm_x[256];
+    int perm_y[256];
+    int perm_z[256];
 };
 
 // GPU-compatible material data.
@@ -103,6 +145,9 @@ struct GPUMaterial {
     float emission_r;
     float emission_g;
     float emission_b;
+
+    int albedo_texture_index = -1;
+    int emission_texture_index = -1;
 };
 
 // Complete GPU scene data.
@@ -113,6 +158,9 @@ struct GPUScene {
     std::vector<GPUPrimitive> medium_boundary_primitives;
     std::vector<GPUMaterial> materials;
     std::vector<int> light_indices;
+    std::vector<GPUTexture> textures;
+    std::vector<GPUTexturePixel> texture_pixels;
+    std::vector<GPUPerlin> perlin_data;
 };
 
 #endif

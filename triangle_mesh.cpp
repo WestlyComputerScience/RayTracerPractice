@@ -1,10 +1,15 @@
 #define TINYOBJLOADER_IMPLEMENTATION
 
+#include "triangle_mesh.h"
 #include "common_constants.h"
 #include "material.h"
 #include "hittable_list.h"
 #include "triangle.h"
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
 #include "external/tiny_obj_loader.h"
+#pragma GCC diagnostic pop
 
 bool load_object_mesh(
     const std::string& filename,

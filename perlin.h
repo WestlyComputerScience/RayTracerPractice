@@ -118,6 +118,22 @@ class Perlin {
 
             return std::fabs(accum);
         }
+
+        const Vec3* get_random_vectors() const {
+            return randvec;
+        }
+
+        const int* get_perm_x() const {
+            return perm_x;
+        }
+
+        const int* get_perm_y() const {
+            return perm_y;
+        }
+
+        const int* get_perm_z() const {
+            return perm_z;
+        }
 };
 
 #endif
