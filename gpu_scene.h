@@ -86,12 +86,7 @@ enum class GPUMaterialType : uint32_t {
     GGX
 };
 
-enum class GPUTextureType : uint32_t {
-    SolidColor,
-    Checker,
-    Image,
-    Noise
-};
+enum class GPUTextureType : uint32_t { SolidColor, Checker, Image, Noise };
 
 struct GPUTexture {
     GPUTextureType type;

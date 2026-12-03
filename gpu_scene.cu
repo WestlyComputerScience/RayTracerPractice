@@ -7,18 +7,11 @@ namespace {
 
 void check_cuda_error(cudaError_t error, const char* operation) {
     if (error != cudaSuccess) {
-        throw std::runtime_error(
-            std::string(operation) + ": " +
-            cudaGetErrorString(error)
-        );
+        throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(error));
     }
 }
 
-template <typename T>
-void upload_array(
-    T*& device_pointer,
-    const std::vector<T>& host_data
-) {
+template <typename T> void upload_array(T*& device_pointer, const std::vector<T>& host_data) {
     if (host_data.empty()) {
         device_pointer = nullptr;
         return;
@@ -26,23 +19,11 @@ void upload_array(
 
     size_t bytes = host_data.size() * sizeof(T);
 
-    check_cuda_error(
-        cudaMalloc(
-            reinterpret_cast<void**>(&device_pointer),
-            bytes
-        ),
-        "cudaMalloc failed"
-    );
+    check_cuda_error(cudaMalloc(reinterpret_cast<void**>(&device_pointer), bytes),
+                     "cudaMalloc failed");
 
-    check_cuda_error(
-        cudaMemcpy(
-            device_pointer,
-            host_data.data(),
-            bytes,
-            cudaMemcpyHostToDevice
-        ),
-        "cudaMemcpy to GPU failed"
-    );
+    check_cuda_error(cudaMemcpy(device_pointer, host_data.data(), bytes, cudaMemcpyHostToDevice),
+                     "cudaMemcpy to GPU failed");
 }
 
 } // namespace
@@ -61,52 +42,24 @@ GPUDeviceScene upload_gpu_scene(const GPUScene& scene) {
     device_scene.perlin_count = scene.perlin_data.size();
 
     try {
-        upload_array(
-            device_scene.bvh_nodes,
-            scene.bvh_nodes
-        );
+        upload_array(device_scene.bvh_nodes, scene.bvh_nodes);
 
-        upload_array(
-            device_scene.primitives,
-            scene.primitives
-        );
+        upload_array(device_scene.primitives, scene.primitives);
 
-        upload_array(
-            device_scene.media,
-            scene.media
-        );
+        upload_array(device_scene.media, scene.media);
 
-        upload_array(
-            device_scene.medium_boundary_primitives,
-            scene.medium_boundary_primitives
-        );
+        upload_array(device_scene.medium_boundary_primitives, scene.medium_boundary_primitives);
 
-        upload_array(
-            device_scene.materials,
-            scene.materials
-        );
+        upload_array(device_scene.materials, scene.materials);
 
-        upload_array(
-            device_scene.light_indices,
-            scene.light_indices
-        );
+        upload_array(device_scene.light_indices, scene.light_indices);
 
-        upload_array(
-            device_scene.textures,
-            scene.textures
-        );
+        upload_array(device_scene.textures, scene.textures);
 
-        upload_array(
-            device_scene.texture_pixels,
-            scene.texture_pixels
-        );
+        upload_array(device_scene.texture_pixels, scene.texture_pixels);
 
-        upload_array(
-            device_scene.perlin_data,
-            scene.perlin_data
-        );
-    }
-    catch (...) {
+        upload_array(device_scene.perlin_data, scene.perlin_data);
+    } catch (...) {
         free_gpu_scene(device_scene);
         throw;
     }

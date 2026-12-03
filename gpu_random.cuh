@@ -29,9 +29,7 @@ __device__ inline unsigned int gpu_random_uint(unsigned int& seed) {
 }
 
 __device__ inline float gpu_random_float(unsigned int& seed) {
-    return static_cast<float>(
-        gpu_random_uint(seed) >> 8
-    ) * (1.0f / 16777216.0f);
+    return static_cast<float>(gpu_random_uint(seed) >> 8) * (1.0f / 16777216.0f);
 }
 
 #endif
