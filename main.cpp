@@ -7,28 +7,36 @@
 #include "bvh.h"
 #include "triangle.h"
 #include "quad.h"
-#include "spectrum.h"
 #include "quadrics.h"
 #include "quartic.h"
 #include "gpu_scene_builder.h"
+#include "gpu_camera_builder.h"
+#include "gpu_renderer.h"
+#include "scene.h"
 #include "triangle_mesh.h"
+
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 /**
 * The main class used to setup ray tracer scenarios.
 */
 
-void set_camera(HittableList& world, bool isDefaultLight) {
+Scene make_scene_data(HittableList world, HittableList lights, const Camera& camera) {
+    return Scene{std::move(world), std::move(lights), camera.config};
+}
+
+Scene make_default_camera_scene(HittableList world) {
     Camera cam;
 
     cam.aspect_ratio = 16.0 / 9.0;
     cam.image_width = 400;
     cam.samples_per_pixel = 100;
     cam.max_ray_bounces = 50;
-    if (isDefaultLight) {
-        cam.background = Color(0.7, 0.8, 1.0);
-    } else {
-        cam.background = Color(0, 0, 0);
-    }
+    cam.background = Color(0.7, 0.8, 1.0);
 
     cam.vfov = 20;
     cam.lookfrom = Point3(26, 3, 6);
@@ -38,10 +46,7 @@ void set_camera(HittableList& world, bool isDefaultLight) {
     cam.defocus_angle = 0;
     // cam.focus_dist = 10.0;
 
-    shared_ptr<Material> light = shared_ptr<Material>();
-    Quad lights(Point3(343,554,332), Vec3(-130,0,0), Vec3(0,0,-105), light);
-
-    cam.render(world, lights);
+    return make_scene_data(std::move(world), HittableList{}, cam);
 }
 
 void make_ray_tracing_in_one_weekend_cover(HittableList& world) {
@@ -86,17 +91,17 @@ void make_ray_tracing_in_one_weekend_cover(HittableList& world) {
     }
 }
 
-void bouncing_spheres() {
+Scene bouncing_spheres() {
     HittableList world;
 
     make_ray_tracing_in_one_weekend_cover(world);
 
     world = HittableList(make_shared<BvhNode>(world));
 
-    set_camera(world, true);
+    return make_default_camera_scene(std::move(world));
 }
 
-void checkered_spheres() {
+Scene checkered_spheres() {
     HittableList world;
 
     shared_ptr<Texture> checker = make_shared<CheckerTexture>(0.32, Color(0.2, 0.3, 0.1), Color(0.9, 0.9, 0.9));
@@ -104,32 +109,32 @@ void checkered_spheres() {
     world.add(make_shared<Sphere>(Point3(0, -10, 0), 10, make_shared<Lambertian>(checker)));
     world.add(make_shared<Sphere>(Point3(0, 10, 0), 10, make_shared<Lambertian>(checker)));
 
-    set_camera(world, true);
+    return make_default_camera_scene(std::move(world));
 }
 
-void moon() { 
+Scene moon() {
     HittableList world;
 
     // shared_ptr<Texture> earth_texture = make_shared<ImageTexture>("earthmap.jpg");
-    shared_ptr<Texture> earth_texture = make_shared<ImageTexture>("moon.jpg");
+    shared_ptr<Texture> earth_texture = make_shared<ImageTexture>("images/moon.jpg");
     shared_ptr<Material> earth_surface = make_shared<Lambertian>(earth_texture);
     shared_ptr<Hittable> globe = make_shared<Sphere>(Point3(0, 0, 0), 2, earth_surface);
     world.add(globe);
 
-    set_camera(world, true);
+    return make_default_camera_scene(std::move(world));
 }
 
-void perlin_spheres() {
+Scene perlin_spheres() {
     HittableList world;
 
     shared_ptr<Texture> pertext = make_shared<NoiseTexture>(4);
     world.add(make_shared<Sphere>(Point3(0, -1000, 0), 1000, make_shared<Lambertian>(pertext)));
     world.add(make_shared<Sphere>(Point3(0, 2, 0), 2, make_shared<Lambertian>(pertext)));
 
-    set_camera(world, true);
+    return make_default_camera_scene(std::move(world));
 }
 
-void triangles() {
+Scene triangles() {
     HittableList world;
 
     shared_ptr<Texture> pertext = make_shared<NoiseTexture>(4);
@@ -138,10 +143,10 @@ void triangles() {
     shared_ptr<Texture> triangleTex = make_shared<SolidColor>(0.15, 0.6, 0.8);
     world.add(make_shared<Triangle>(Point3(2, 0, 0), Point3(2, 0, 2), Point3(2, 1, 1), make_shared<Lambertian>(triangleTex)));
 
-    set_camera(world, true);
+    return make_default_camera_scene(std::move(world));
 }
 
-void hat() {
+Scene hat() {
     HittableList world;
 
     shared_ptr<Texture> sphereTex = make_shared<SolidColor>(0.2, 0.6, 0.8);
@@ -154,19 +159,19 @@ void hat() {
     world.add(make_shared<Triangle>(Point3(4, 0, 0), Point3(3, 0, -2), Point3(3, 4, 0), make_shared<Lambertian>(triangleTex)));
     world.add(make_shared<Triangle>(Point3(3, 0, -2), Point3(2, 0, 0), Point3(3, 4, 0), make_shared<Lambertian>(triangleTex)));
 
-    set_camera(world, true);
+    return make_default_camera_scene(std::move(world));
 }
 
-void poop_emoji() {
+Scene poop_emoji() {
     HittableList world;
 
-    shared_ptr<Texture> poopTex = make_shared<ImageTexture>("poop_emoji.jpg");
+    shared_ptr<Texture> poopTex = make_shared<ImageTexture>("images/poop_emoji.jpg");
     world.add(make_shared<Triangle>(Point3(2, 0, -3), Point3(2, 0, 5), Point3(2, 3, 1), make_shared<Lambertian>(poopTex)));
 
-    set_camera(world, true);
+    return make_default_camera_scene(std::move(world));
 }
 
-void quads() {
+Scene quads() {
     HittableList world;
 
     shared_ptr<Material> left_red = make_shared<Lambertian>(Color(1.0, 0.2, 0.2));
@@ -181,10 +186,10 @@ void quads() {
     world.add(make_shared<Quad>(Point3(-2, 3, 1), Vec3(4, 0, 0), Vec3(0, 0, 4), upper_orange));
     world.add(make_shared<Quad>(Point3(-2, -3, 5), Vec3(4, 0, 0), Vec3(0, 0, -4), lower_teal));
 
-    set_camera(world, true);
+    return make_default_camera_scene(std::move(world));
 }
 
-void simple_light() {
+Scene simple_light() {
     HittableList world;
 
     shared_ptr<Texture> pertext = make_shared<NoiseTexture>(4);
@@ -193,7 +198,11 @@ void simple_light() {
 
     shared_ptr<Material> difflight = make_shared<DiffuseLight>(Color(4,4,4));
     // world.add(make_shared<Sphere>(Point3(0, 7, 0), 2, difflight));
-    world.add(make_shared<Quad>(Point3(3,1,-2), Vec3(2,0,0), Vec3(0,2,0), difflight));
+    auto light_shape =
+        make_shared<Quad>(Point3(3, 1, -2), Vec3(2, 0, 0), Vec3(0, 2, 0), difflight);
+    world.add(light_shape);
+    HittableList lights;
+    lights.add(light_shape);
 
     Camera cam;
     cam.aspect_ratio      = 16.0 / 9.0;
@@ -208,13 +217,10 @@ void simple_light() {
     cam.vup      = Vec3(0, 1, 0);
     cam.defocus_angle = 0;
 
-    shared_ptr<Material> light = shared_ptr<Material>();
-    Quad lights(Point3(343,554,332), Vec3(-130,0,0), Vec3(0,0,-105), light);
-
-    cam.render(world, lights);
+    return make_scene_data(std::move(world), std::move(lights), cam);
 }
 
-void cornell_box() {
+Scene cornell_box() {
     HittableList world;
 
     shared_ptr<Material> red = make_shared<Lambertian>(Color(0.65, 0.05, 0.05));
@@ -224,7 +230,11 @@ void cornell_box() {
 
     world.add(make_shared<Quad>(Point3(555,0,0), Vec3(0,555,0), Vec3(0,0,555), green));
     world.add(make_shared<Quad>(Point3(0,0,0), Vec3(0,555,0), Vec3(0,0,555), red));
-    world.add(make_shared<Quad>(Point3(343, 554, 332), Vec3(-130,0,0), Vec3(0,0,-105), light));
+    auto light_shape =
+        make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), light);
+    world.add(light_shape);
+    HittableList lights;
+    lights.add(light_shape);
     world.add(make_shared<Quad>(Point3(0,0,0), Vec3(555,0,0), Vec3(0,0,555), white));
     world.add(make_shared<Quad>(Point3(555,555,555), Vec3(-555,0,0), Vec3(0,0,-555), white));
     world.add(make_shared<Quad>(Point3(0,0,555), Vec3(555,0,0), Vec3(0,555,0), white));
@@ -248,11 +258,6 @@ void cornell_box() {
     // box2 = make_shared<Translate>(box2, Vec3(130, 0, 65));
     // world.add(box2);
 
-    shared_ptr<Material> empty_material = shared_ptr<Material>();
-    HittableList lights;
-    lights.add(make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), empty_material));
-    // lights.add(make_shared<Sphere>(Point3(190, 90, 190), 90, empty_material));
-
     Camera cam;
 
     cam.aspect_ratio = 1.0;
@@ -268,10 +273,10 @@ void cornell_box() {
 
     cam.defocus_angle = 0;
 
-    cam.render(world, lights);
+    return make_scene_data(std::move(world), std::move(lights), cam);
 }
 
-void cornell_smoke() {
+Scene cornell_smoke() {
     HittableList world;
 
     shared_ptr<Material> red = make_shared<Lambertian>(Color(0.65, 0.05, 0.05));
@@ -281,7 +286,9 @@ void cornell_smoke() {
 
     world.add(make_shared<Quad>(Point3(555,0,0), Vec3(0,555,0), Vec3(0,0,555), green));
     world.add(make_shared<Quad>(Point3(0,0,0), Vec3(0,555,0), Vec3(0,0,555), red));
-    world.add(make_shared<Quad>(Point3(343, 554, 332), Vec3(-130,0,0), Vec3(0,0,-105), light));
+    auto light_shape =
+        make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), light);
+    world.add(light_shape);
     world.add(make_shared<Quad>(Point3(0,0,0), Vec3(555,0,0), Vec3(0,0,555), white));
     world.add(make_shared<Quad>(Point3(555,555,555), Vec3(-555,0,0), Vec3(0,0,-555), white));
     world.add(make_shared<Quad>(Point3(0,0,555), Vec3(555,0,0), Vec3(0,555,0), white));
@@ -312,13 +319,12 @@ void cornell_smoke() {
 
     cam.defocus_angle = 0;
 
-    shared_ptr<Material> light1 = shared_ptr<Material>();
-    Quad lights(Point3(343,554,332), Vec3(-130,0,0), Vec3(0,0,-105), light1);
-
-    cam.render(world, lights);
+    HittableList lights;
+    lights.add(light_shape);
+    return make_scene_data(std::move(world), std::move(lights), cam);
 }
 
-void final_chapt2_scene(int image_width, int samples_per_pixel, int max_depth) {
+Scene final_chapt2_scene(int image_width, int samples_per_pixel, int max_depth) {
     HittableList boxes1;
     shared_ptr<Material> ground = make_shared<Lambertian>(Color(0.48, 0.83, 0.53));
 
@@ -342,7 +348,11 @@ void final_chapt2_scene(int image_width, int samples_per_pixel, int max_depth) {
     world.add(make_shared<BvhNode>(boxes1));
 
     shared_ptr<Material> light = make_shared<DiffuseLight>(Color(7, 7, 7));
-    world.add(make_shared<Quad>(Point3(123, 554, 147), Vec3(300, 0, 0), Vec3(0, 0, 265), light));
+    auto light_shape =
+        make_shared<Quad>(Point3(123, 554, 147), Vec3(300, 0, 0), Vec3(0, 0, 265), light);
+    world.add(light_shape);
+    HittableList lights;
+    lights.add(light_shape);
 
     Point3 center1 = Point3(400, 400, 200);
     Point3 center2 = center1 + Vec3(30, 0, 0);
@@ -358,7 +368,8 @@ void final_chapt2_scene(int image_width, int samples_per_pixel, int max_depth) {
     boundary = make_shared<Sphere>(Point3(0, 0, 0), 5000, make_shared<Dielectric>(1.5));
     world.add(make_shared<ConstantMedium>(boundary, 0.0001, Color(1, 1, 1)));
 
-    shared_ptr<Material> emat = make_shared<Lambertian>(make_shared<ImageTexture>("earthmap.jpg"));
+    shared_ptr<Material> emat =
+        make_shared<Lambertian>(make_shared<ImageTexture>("images/earthmap.jpg"));
     world.add(make_shared<Sphere>(Point3(400, 200, 400), 100, emat));
     shared_ptr<Texture> pertext = make_shared<NoiseTexture>(0.2);
     world.add(make_shared<Sphere>(Point3(220, 280, 300), 80, make_shared<Lambertian>(pertext)));
@@ -387,13 +398,10 @@ void final_chapt2_scene(int image_width, int samples_per_pixel, int max_depth) {
 
     cam.defocus_angle = 0;
 
-    shared_ptr<Material> light1 = shared_ptr<Material>();
-    Quad lights(Point3(343,554,332), Vec3(-130,0,0), Vec3(0,0,-105), light1);
-
-    cam.render(world, lights);
+    return make_scene_data(std::move(world), std::move(lights), cam);
 }
 
-void render_blender_triangle_mesh() {
+Scene render_blender_triangle_mesh() {
     HittableList world;
     HittableList mesh_objects;
     shared_ptr<Material> red_mat = std::make_shared<Lambertian>(Color(0.8, 0.2, 0.2));
@@ -418,13 +426,10 @@ void render_blender_triangle_mesh() {
 
     cam.defocus_angle = 0;
 
-    shared_ptr<Material> light = shared_ptr<Material>();
-    Quad lights(Point3(343,554,332), Vec3(-130,0,0), Vec3(0,0,-105), light);
-
-    cam.render(world, lights);
+    return make_scene_data(std::move(world), HittableList{}, cam);
 }
 
-void my_midterm_scene() {
+Scene my_midterm_scene() {
     HittableList world;
 
     // === MATERIALS ===
@@ -433,7 +438,6 @@ void my_midterm_scene() {
     shared_ptr<Material> red = make_shared<Lambertian>(Color(0.65, 0.05, 0.05));
     shared_ptr<Material> green = make_shared<Lambertian>(Color(0.12, 0.45, 0.15));
     shared_ptr<Material> light = make_shared<DiffuseLight>(Color(15, 15, 15));
-    shared_ptr<Material> no_material;
     shared_ptr<Material> silver = make_shared<Metal>(Color(0.74, 0.78, 0.80), 0.2);
     shared_ptr<Material> glass = make_shared<Dielectric>(1.5);
     shared_ptr<Material> pyramid_material = make_shared<Lambertian>(Color(0.15, 0.6, 0.8));
@@ -448,8 +452,10 @@ void my_midterm_scene() {
     const Point3 light_origin(343, 554, 332);
     const Vec3 light_u(-130, 0, 0);
     const Vec3 light_v(0, 0, -105);
-    world.add(make_shared<Quad>(light_origin, light_u, light_v, light));
-    Quad lights(light_origin, light_u, light_v, no_material);
+    auto light_shape = make_shared<Quad>(light_origin, light_u, light_v, light);
+    world.add(light_shape);
+    HittableList lights;
+    lights.add(light_shape);
 
     // === JPG TEXTURES ===
     shared_ptr<Texture> poopTex = make_shared<ImageTexture>("images/poop_emoji.jpg");
@@ -528,10 +534,10 @@ void my_midterm_scene() {
 
     cam.defocus_angle = 0;
 
-    cam.render(world, lights);
+    return make_scene_data(std::move(world), std::move(lights), cam);
 }
 
-void cube_mapping() {
+Scene cube_mapping() {
     HittableList world;
     HittableList lights;
     
@@ -548,8 +554,10 @@ void cube_mapping() {
     world.add(make_shared<Triangle>(apex, p4, p1, pyramid_material));
 
     shared_ptr<Material> light_material = make_shared<DiffuseLight>(Color(15, 15, 15));
-    world.add(make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), light_material));
-    lights.add(make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), light_material));
+    auto light_shape =
+        make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), light_material);
+    world.add(light_shape);
+    lights.add(light_shape);
 
     Camera cam;
 
@@ -565,10 +573,10 @@ void cube_mapping() {
 
     cam.defocus_angle = 0;
 
-    cam.render(world, lights);
+    return make_scene_data(std::move(world), std::move(lights), cam);
 }
 
-void quadrics_cornell_box() {
+Scene quadrics_cornell_box() {
     HittableList world;
 
     shared_ptr<Material> red = make_shared<Lambertian>(Color(0.65, 0.05, 0.05));
@@ -578,7 +586,11 @@ void quadrics_cornell_box() {
 
     world.add(make_shared<Quad>(Point3(555,0,0), Vec3(0,555,0), Vec3(0,0,555), green));
     world.add(make_shared<Quad>(Point3(0,0,0), Vec3(0,555,0), Vec3(0,0,555), red));
-    world.add(make_shared<Quad>(Point3(343, 554, 332), Vec3(-130,0,0), Vec3(0,0,-105), light));
+    auto light_shape =
+        make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), light);
+    world.add(light_shape);
+    HittableList lights;
+    lights.add(light_shape);
     world.add(make_shared<Quad>(Point3(0,0,0), Vec3(555,0,0), Vec3(0,0,555), white));
     world.add(make_shared<Quad>(Point3(555,555,555), Vec3(-555,0,0), Vec3(0,0,-555), white));
     world.add(make_shared<Quad>(Point3(0,0,555), Vec3(555,0,0), Vec3(0,555,0), white));
@@ -618,11 +630,6 @@ void quadrics_cornell_box() {
     shared_ptr<Hittable> tangleCube = make_shared<TangleCube>(Point3(200, 400, 400), 30, red);
     world.add(tangleCube);
 
-    shared_ptr<Material> empty_material = shared_ptr<Material>();
-    HittableList lights;
-    lights.add(make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), empty_material));
-    // lights.add(make_shared<Sphere>(Point3(190, 90, 190), 90, empty_material));
-
     Camera cam;
 
     cam.aspect_ratio = 1.0;
@@ -638,38 +645,169 @@ void quadrics_cornell_box() {
 
     cam.defocus_angle = 0;
 
-    BvhNode bvh(world);
-    cam.render(bvh, lights);
+    HittableList bvh_world(make_shared<BvhNode>(world));
+    return make_scene_data(std::move(bvh_world), std::move(lights), cam);
 }
 
-/*
-void test_wavelength(int wavelength, const CIE1931& cie) { Spectrum spectrum; int index = wavelength - 360; spectrum[index] = 1.0; XYZ xyz = spectrum.toXYZ(cie); Color color = xyz.toColor(); std::cout << "============================\n"; std::cout << wavelength << " nm\n"; std::cout << "============================\n"; std::cout << "XYZ:\n"; std::cout << "X = " << xyz.x << '\n'; std::cout << "Y = " << xyz.y << '\n'; std::cout << "Z = " << xyz.z << '\n'; std::cout << "\nLinear RGB:\n"; std::cout << "R = " << color.r() << '\n'; std::cout << "G = " << color.g() << '\n'; std::cout << "B = " << color.b() << '\n'; std::cout << '\n'; }
-*/
-int main() {
-    // CIE1931 cie; test_wavelength(450, cie); test_wavelength(550, cie); test_wavelength(650, cie);
-
-    switch (10) {
-        case 1: bouncing_spheres(); break;
-        case 2: checkered_spheres(); break;
-        case 3: moon(); break;
-        case 4: perlin_spheres(); break;
-        case 5: triangles(); break;
-        case 6: hat(); break;
-        case 7: poop_emoji(); break;
-        case 8: quads(); break;
-        case 9: simple_light(); break;
-        case 10: cornell_box(); break;
-        case 11: cornell_smoke(); break;
-        case 12: final_chapt2_scene(800, 10000, 40); break;
-        case 13: render_blender_triangle_mesh(); break;
-        case 14: my_midterm_scene(); break;
-        case 15: cube_mapping(); break;
-        case 16: quadrics_cornell_box(); break;
+Scene make_scene(SceneId scene_id) {
+    switch (scene_id) {
+        case SceneId::bouncing_spheres: return bouncing_spheres();
+        case SceneId::checkered_spheres: return checkered_spheres();
+        case SceneId::moon: return moon();
+        case SceneId::perlin_spheres: return perlin_spheres();
+        case SceneId::triangles: return triangles();
+        case SceneId::hat: return hat();
+        case SceneId::poop_emoji: return poop_emoji();
+        case SceneId::quads: return quads();
+        case SceneId::simple_light: return simple_light();
+        case SceneId::cornell_box: return cornell_box();
+        case SceneId::cornell_smoke: return cornell_smoke();
+        case SceneId::final_chapt2_scene: return final_chapt2_scene(800, 10000, 40);
+        case SceneId::blender_triangle_mesh: return render_blender_triangle_mesh();
+        case SceneId::midterm_scene: return my_midterm_scene();
+        case SceneId::cube_mapping: return cube_mapping();
+        case SceneId::quadrics_cornell_box: return quadrics_cornell_box();
     }
+
+    throw std::invalid_argument("Unknown scene identifier.");
+}
+
+SceneId parse_scene_id(const std::string& name) {
+    if (name == "bouncing_spheres") return SceneId::bouncing_spheres;
+    if (name == "checkered_spheres") return SceneId::checkered_spheres;
+    if (name == "moon") return SceneId::moon;
+    if (name == "perlin_spheres") return SceneId::perlin_spheres;
+    if (name == "triangles") return SceneId::triangles;
+    if (name == "hat") return SceneId::hat;
+    if (name == "poop_emoji") return SceneId::poop_emoji;
+    if (name == "quads") return SceneId::quads;
+    if (name == "simple_light") return SceneId::simple_light;
+    if (name == "cornell_box") return SceneId::cornell_box;
+    if (name == "cornell_smoke") return SceneId::cornell_smoke;
+    if (name == "final_chapt2_scene") return SceneId::final_chapt2_scene;
+    if (name == "blender_triangle_mesh") return SceneId::blender_triangle_mesh;
+    if (name == "midterm_scene") return SceneId::midterm_scene;
+    if (name == "cube_mapping") return SceneId::cube_mapping;
+    if (name == "quadrics_cornell_box") return SceneId::quadrics_cornell_box;
+
+    throw std::invalid_argument("Unknown scene name: " + name);
+}
+
+void print_usage(const char* executable) {
+    std::cout << "Usage: " << executable << " [--gpu] [--scene NAME] [--seed N]\n"
+              << "Defaults: CPU backend, cornell_box, seed 1.\n"
+              << "Scenes: bouncing_spheres, checkered_spheres, moon, perlin_spheres,\n"
+              << "        triangles, hat, poop_emoji, quads, simple_light, cornell_box,\n"
+              << "        cornell_smoke, final_chapt2_scene, blender_triangle_mesh,\n"
+              << "        midterm_scene, cube_mapping, quadrics_cornell_box\n";
+}
+
+class CpuRenderer {
+public:
+    void render(const Scene& scene) const {
+              Camera camera;
+              camera.config = scene.camera;
+              camera.render(scene.world, scene.lights);
+    }
+};
+
+class GpuRenderer {
+public:
+    void render(const Scene& scene, unsigned int random_seed) const {
+        #ifndef ENABLE_CUDA
+              (void)scene;
+              (void)random_seed;
+              throw std::runtime_error(
+                  "This executable was built without CUDA support; build westly_ray_tracer.");
+        #else
+              Camera camera;
+              camera.config = scene.camera;
+              camera.initialize();
+
+              GPUScene gpu_scene = build_gpu_scene_from_list(scene.world);
+              GPUCamera gpu_camera = build_gpu_camera(camera, random_seed);
+              std::vector<float> pixels = render_gpu_scene(gpu_scene, gpu_camera);
+
+              const char* output_file = "cool_gpu.hdr";
+              if (!stbi_write_hdr(output_file,
+                                  gpu_camera.image_width,
+                                  gpu_camera.image_height,
+                                  3,
+                                  pixels.data())) {
+                  throw std::runtime_error(std::string("Failed to write GPU HDR image: ") + output_file);
+              }
+
+              std::cout << "Successfully wrote GPU HDR image to " << output_file << '\n';
+#endif
+    }
+};
+
+int main(int argc, char** argv) {
+    RenderBackend backend = RenderBackend::cpu;
+    SceneId scene_id = SceneId::cornell_box;
+    unsigned int random_seed = 1;
+
+    try {
+        for (int i = 1; i < argc; i++) {
+            const std::string argument = argv[i];
+
+            if (argument == "--gpu") {
+                backend = RenderBackend::gpu;
+            } else if (argument == "--scene") {
+                if (i + 1 >= argc) {
+                    throw std::invalid_argument("--scene requires a scene name.");
+                }
+                scene_id = parse_scene_id(argv[++i]);
+            } else if (argument == "--seed") {
+                if (i + 1 >= argc) {
+                    throw std::invalid_argument("--seed requires an unsigned integer.");
+                }
+
+                const std::string seed_argument = argv[++i];
+                size_t parsed_characters = 0;
+                unsigned long parsed_seed = std::stoul(seed_argument, &parsed_characters);
+
+                if (parsed_characters != seed_argument.size() ||
+                    parsed_seed > std::numeric_limits<unsigned int>::max()) {
+                    throw std::invalid_argument("Invalid random seed: " + seed_argument);
+                }
+
+                random_seed = static_cast<unsigned int>(parsed_seed);
+            } else if (argument == "--help") {
+                print_usage(argv[0]);
+                return 0;
+            } else {
+                throw std::invalid_argument("Unknown option: " + argument);
+            }
+        }
+
+        #ifndef ENABLE_CUDA
+            if (backend == RenderBackend::gpu) {
+                throw std::runtime_error(
+                    "This executable was built without CUDA support; build westly_ray_tracer.");
+            }
+        #endif
+
+        seed_random_generators(random_seed);
+        Scene scene = make_scene(scene_id);
+
+        CpuRenderer cpu_renderer;
+        GpuRenderer gpu_renderer;
+
+        if (backend == RenderBackend::cpu) {
+            cpu_renderer.render(scene);
+        } else {
+            gpu_renderer.render(scene, random_seed);
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "Rendering failed: " << error.what() << '\n';
+        print_usage(argv[0]);
+        return 1;
+    }
+
+    return 0;
 }
 
 // Keep this single-translation-unit build compatible with the project's
 // non-inline header definitions.
 #include "triangle_mesh.cpp"
-
-// TODO: add pdfs for triangles, spheres?, etc.

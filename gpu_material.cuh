@@ -11,10 +11,14 @@
 #include "gpu_traversal.cuh"
 #include "gpu_vec3.cuh"
 
-// Identifies the material PDF stored in a scatter record.
+/**
+ * Identifies the material PDF stored in a scatter record.
+ */
 enum class GPUScatterPdfType { None, Cosine, Sphere, GGX };
 
-// GPU equivalent of the CPU ScatterRecord.
+/**
+ * GPU equivalent of the CPU ScatterRecord.
+ */
 struct GPUScatterRecord {
     GPUVec3 attenuation;
 
@@ -28,36 +32,42 @@ struct GPUScatterRecord {
     GPURay skip_pdf_ray;
 };
 
-// Constructs a GPU ray.
-__device__ inline GPURay gpu_make_ray(const GPUVec3& origin, const GPUVec3& direction,
-                                      float time = 0.0f) {
+__device__ inline GPURay gpu_make_ray(const GPUVec3& origin, const GPUVec3& direction, float time = 0.0f) {
     return GPURay{origin.x, origin.y, origin.z, direction.x, direction.y, direction.z, time};
 }
 
-// Returns the incoming ray direction as a GPUVec3.
+/**
+ * Returns the incoming ray direction as a GPUVec3.
+ */
 __device__ inline GPUVec3 gpu_ray_direction(const GPURay& ray) {
     return GPUVec3{ray.direction_x, ray.direction_y, ray.direction_z};
 }
 
-// Returns the ray origin as a GPUVec3.
+/**
+ * Returns the ray origin as a GPUVec3.
+ */
 __device__ inline GPUVec3 gpu_ray_origin(const GPURay& ray) {
     return GPUVec3{ray.origin_x, ray.origin_y, ray.origin_z};
 }
 
-// Returns the hit position as a GPUVec3.
+/**
+ * Returns the hit position as a GPUVec3.
+ */
 __device__ inline GPUVec3 gpu_hit_position(const GPUTraversalResult& hit) {
     return GPUVec3{hit.position_x, hit.position_y, hit.position_z};
 }
 
-// Returns the outward surface normal as a GPUVec3.
+/**
+ * Returns the outward surface normal as a GPUVec3.
+ */
 __device__ inline GPUVec3 gpu_hit_outward_normal(const GPUTraversalResult& hit) {
     return GPUVec3{hit.normal_x, hit.normal_y, hit.normal_z};
 }
 
-// Matches the CPU HitRecord::set_face_normal() behavior.
-// The returned normal always opposes the incoming ray.
-__device__ inline GPUVec3 gpu_orient_normal(const GPURay& ray, const GPUTraversalResult& hit,
-                                            bool& front_face) {
+/**
+ * The returned normal always opposes the incoming ray.
+ */
+__device__ inline GPUVec3 gpu_orient_normal(const GPURay& ray, const GPUTraversalResult& hit, bool& front_face) {
     GPUVec3 outward_normal = gpu_hit_outward_normal(hit);
     GPUVec3 incoming_direction = gpu_ray_direction(ray);
 
@@ -66,7 +76,9 @@ __device__ inline GPUVec3 gpu_orient_normal(const GPURay& ray, const GPUTraversa
     return front_face ? outward_normal : -outward_normal;
 }
 
-// Schlick approximation used by the CPU Dielectric material.
+/**
+ * Schlick approximation.
+ */
 __device__ inline float gpu_dielectric_reflectance(float cosine, float refraction_ratio) {
     float r0 = (1.0f - refraction_ratio) / (1.0f + refraction_ratio);
 
@@ -78,9 +90,10 @@ __device__ inline float gpu_dielectric_reflectance(float cosine, float refractio
                     one_minus_cosine * one_minus_cosine;
 }
 
-// Constructs the GGX PDF basis, matching the CPU GGXPdf constructor.
-__device__ inline GPUGGXPdf gpu_make_ggx_pdf(const GPUVec3& normal, const GPUVec3& view,
-                                             float roughness) {
+/**
+ * Constructs the GGX PDF basis, matching the CPU GGXPdf constructor.
+ */
+__device__ inline GPUGGXPdf gpu_make_ggx_pdf(const GPUVec3& normal, const GPUVec3& view, float roughness) {
     GPUVec3 a = fabsf(normal.x) > 0.9f ? GPUVec3{0.0f, 1.0f, 0.0f} : GPUVec3{1.0f, 0.0f, 0.0f};
 
     GPUVec3 tangent = gpu_unit_vector(gpu_cross(a, normal));
@@ -110,10 +123,10 @@ __device__ inline GPUGGXPdf gpu_make_ggx_pdf(const GPUVec3& normal, const GPUVec
     return pdf;
 }
 
-// Evaluates the material's emitted radiance.
-// DiffuseLight emits only from its front-facing side.
-__device__ inline GPUVec3
-gpu_material_emitted(const GPUMaterial& material, bool front_face, const GPUTraversalResult& hit,
+/**
+ * Evaluates the material's emitted radiance. DiffuseLight emits only from its front-facing side.
+ */
+__device__ inline GPUVec3 gpu_material_emitted(const GPUMaterial& material, bool front_face, const GPUTraversalResult& hit,
                      const GPUTextureContext& texture_context = GPUTextureContext{
                          nullptr, 0, nullptr, 0, nullptr, 0}) {
     if (material.type != GPUMaterialType::DiffuseLight || !front_face) {
@@ -121,24 +134,16 @@ gpu_material_emitted(const GPUMaterial& material, bool front_face, const GPUTrav
     }
 
     return material.emission_texture_index >= 0
-               ? gpu_texture_value(texture_context,
-                                   material.emission_texture_index,
-                                   hit.u,
-                                   hit.v,
-                                   hit.position_x,
-                                   hit.position_y,
-                                   hit.position_z)
+               ? gpu_texture_value(texture_context, material.emission_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                : GPUVec3{material.emission_r, material.emission_g, material.emission_b};
 }
 
-// Samples the material and fills its scatter record.
-//
-// Returns false when the material does not scatter or when
-// the material's scattering conditions are not satisfied.
-__device__ inline bool
-gpu_material_scatter(const GPUMaterial& material, const GPURay& incoming_ray,
-                     const GPUTraversalResult& hit, unsigned int& seed, GPUScatterRecord& scatter,
-                     const GPUTextureContext& texture_context = GPUTextureContext{
+/**
+ * Samples the material and fills its scatter record. Returns false when the material does not scatter or when the 
+ * material's scattering conditions are not satisfied.
+ */
+__device__ inline bool gpu_material_scatter(const GPUMaterial& material, const GPURay& incoming_ray, const GPUTraversalResult& hit, 
+                     unsigned int& seed, GPUScatterRecord& scatter, const GPUTextureContext& texture_context = GPUTextureContext{
                          nullptr, 0, nullptr, 0, nullptr, 0}) {
     scatter = GPUScatterRecord{};
 
@@ -152,17 +157,10 @@ gpu_material_scatter(const GPUMaterial& material, const GPURay& incoming_ray,
 
     GPUVec3 unit_direction = gpu_unit_vector(incoming_direction);
 
-    // Lambertian material.
     if (material.type == GPUMaterialType::Lambertian) {
         scatter.attenuation =
             material.albedo_texture_index >= 0
-                ? gpu_texture_value(texture_context,
-                                    material.albedo_texture_index,
-                                    hit.u,
-                                    hit.v,
-                                    hit.position_x,
-                                    hit.position_y,
-                                    hit.position_z)
+                ? gpu_texture_value(texture_context, material.albedo_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                 : GPUVec3{material.albedo_r, material.albedo_g, material.albedo_b};
 
         scatter.pdf_type = GPUScatterPdfType::Cosine;
@@ -174,7 +172,6 @@ gpu_material_scatter(const GPUMaterial& material, const GPURay& incoming_ray,
         return true;
     }
 
-    // Metal material.
     if (material.type == GPUMaterialType::Metal) {
         GPUVec3 reflected = gpu_reflect(incoming_direction, normal);
 
@@ -186,13 +183,7 @@ gpu_material_scatter(const GPUMaterial& material, const GPURay& incoming_ray,
 
         scatter.attenuation =
             material.albedo_texture_index >= 0
-                ? gpu_texture_value(texture_context,
-                                    material.albedo_texture_index,
-                                    hit.u,
-                                    hit.v,
-                                    hit.position_x,
-                                    hit.position_y,
-                                    hit.position_z)
+                ? gpu_texture_value(texture_context, material.albedo_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                 : GPUVec3{material.albedo_r, material.albedo_g, material.albedo_b};
 
         scatter.skip_pdf = true;
@@ -202,7 +193,6 @@ gpu_material_scatter(const GPUMaterial& material, const GPURay& incoming_ray,
         return true;
     }
 
-    // Dielectric material.
     if (material.type == GPUMaterialType::Dielectric) {
         scatter.attenuation = GPUVec3{1.0f, 1.0f, 1.0f};
 
@@ -236,17 +226,10 @@ gpu_material_scatter(const GPUMaterial& material, const GPURay& incoming_ray,
         return false;
     }
 
-    // Isotropic material.
     if (material.type == GPUMaterialType::Isotropic) {
         scatter.attenuation =
             material.albedo_texture_index >= 0
-                ? gpu_texture_value(texture_context,
-                                    material.albedo_texture_index,
-                                    hit.u,
-                                    hit.v,
-                                    hit.position_x,
-                                    hit.position_y,
-                                    hit.position_z)
+                ? gpu_texture_value(texture_context, material.albedo_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                 : GPUVec3{material.albedo_r, material.albedo_g, material.albedo_b};
 
         scatter.pdf_type = GPUScatterPdfType::Sphere;
@@ -257,7 +240,6 @@ gpu_material_scatter(const GPUMaterial& material, const GPURay& incoming_ray,
         return true;
     }
 
-    // GGX material.
     if (material.type == GPUMaterialType::GGX) {
         GPUVec3 view = -unit_direction;
 
@@ -268,13 +250,7 @@ gpu_material_scatter(const GPUMaterial& material, const GPURay& incoming_ray,
         }
 
         GPUVec3 albedo = material.albedo_texture_index >= 0
-                             ? gpu_texture_value(texture_context,
-                                                 material.albedo_texture_index,
-                                                 hit.u,
-                                                 hit.v,
-                                                 hit.position_x,
-                                                 hit.position_y,
-                                                 hit.position_z)
+                             ? gpu_texture_value(texture_context, material.albedo_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                              : GPUVec3{material.albedo_r, material.albedo_g, material.albedo_b};
 
         // F0 = 0.04 * (1 - metalness) + albedo * metalness.
@@ -295,9 +271,10 @@ gpu_material_scatter(const GPUMaterial& material, const GPURay& incoming_ray,
     return false;
 }
 
-// Generates a direction from the material's PDF.
-__device__ inline bool gpu_material_pdf_generate(const GPUScatterRecord& scatter,
-                                                 unsigned int& seed, float& direction_x,
+/**
+ * Generates a direction from the material's PDF.
+ */
+__device__ inline bool gpu_material_pdf_generate(const GPUScatterRecord& scatter, unsigned int& seed, float& direction_x,
                                                  float& direction_y, float& direction_z) {
     if (scatter.pdf_type == GPUScatterPdfType::Cosine) {
         gpu_cosine_pdf_generate(scatter.cosine_pdf, seed, direction_x, direction_y, direction_z);
@@ -324,7 +301,9 @@ __device__ inline bool gpu_material_pdf_generate(const GPUScatterRecord& scatter
     return false;
 }
 
-// Evaluates the material's sampling PDF.
+/**
+ * Evaluates the material's sampling PDF.
+ */
 __device__ inline float gpu_material_pdf_value(const GPUScatterRecord& scatter, float direction_x,
                                                float direction_y, float direction_z) {
     if (scatter.pdf_type == GPUScatterPdfType::Cosine) {
@@ -342,50 +321,49 @@ __device__ inline float gpu_material_pdf_value(const GPUScatterRecord& scatter, 
     return 0.0f;
 }
 
-__device__ inline float
-gpu_mixture_pdf_value(const GPUMixturePdf& mixture, const GPUPrimitive* primitives,
-                      const int* light_indices, int light_count, const GPUHittablePdf& hittable_pdf,
-                      const GPUScatterRecord& material_scatter, float direction_x,
+/**
+ * Evaluate an equal weight mixture PDF, combining light/hittable sampling.
+ */
+__device__ inline float gpu_mixture_pdf_value(const GPUMixturePdf& mixture, const GPUPrimitive* primitives, const int* light_indices, int light_count, 
+                      const GPUHittablePdf& hittable_pdf, const GPUScatterRecord& material_scatter, float direction_x,
                       float direction_y, float direction_z) {
-    float hittable_value = gpu_hittable_pdf_value(primitives,
-                                                  light_indices,
-                                                  light_count,
-                                                  hittable_pdf,
-                                                  direction_x,
-                                                  direction_y,
-                                                  direction_z);
+    if (light_count <= 0) {
+        return gpu_material_pdf_value(material_scatter, direction_x, direction_y, direction_z);
+    }
 
-    float material_value =
-        gpu_material_pdf_value(material_scatter, direction_x, direction_y, direction_z);
+    float hittable_value = gpu_hittable_pdf_value(primitives, light_indices, light_count, hittable_pdf, direction_x, direction_y,direction_z);
+
+    float material_value = gpu_material_pdf_value(material_scatter, direction_x, direction_y, direction_z);
 
     return 0.5f * hittable_value + 0.5f * material_value;
 }
 
-__device__ inline bool gpu_mixture_pdf_generate(
-    GPUMixturePdf& mixture, const GPUPrimitive* primitives, const int* light_indices,
-    int light_count, const GPUHittablePdf& hittable_pdf, const GPUScatterRecord& material_scatter,
-    unsigned int& seed, float& direction_x, float& direction_y, float& direction_z) {
+/**
+ * Samples a direction from either the light/hittable PDF or the material PDF.
+ */
+__device__ inline bool gpu_mixture_pdf_generate(GPUMixturePdf& mixture, const GPUPrimitive* primitives, const int* light_indices,
+                                                  int light_count, const GPUHittablePdf& hittable_pdf, 
+                                                  const GPUScatterRecord& material_scatter, unsigned int& seed, 
+                                                  float& direction_x, float& direction_y, float& direction_z) {
+    if (light_count <= 0) {
+        mixture.sample_hittable = false;
+        return gpu_material_pdf_generate(
+            material_scatter, seed, direction_x, direction_y, direction_z);
+    }
+
     mixture.sample_hittable = gpu_random_float(seed) < 0.5f;
 
     if (mixture.sample_hittable) {
-        return gpu_hittable_pdf_generate(primitives,
-                                         light_indices,
-                                         light_count,
-                                         hittable_pdf,
-                                         seed,
-                                         direction_x,
-                                         direction_y,
-                                         direction_z);
+        return gpu_hittable_pdf_generate(primitives, light_indices, light_count, hittable_pdf, seed, direction_x, direction_y, direction_z);
     }
 
     return gpu_material_pdf_generate(material_scatter, seed, direction_x, direction_y, direction_z);
 }
 
-// Evaluates the material's scattering PDF.
-// This corresponds to Material::scattering_pdf() on the CPU.
-__device__ inline float gpu_material_scattering_pdf(const GPUMaterial& material,
-                                                    const GPUVec3& normal,
-                                                    const GPUVec3& scattered_direction) {
+/**
+ * Evaluates the material's scattering PDF.
+ */
+__device__ inline float gpu_material_scattering_pdf(const GPUMaterial& material, const GPUVec3& normal, const GPUVec3& scattered_direction) {
     if (material.type == GPUMaterialType::Lambertian) {
         GPUVec3 direction = gpu_unit_vector(scattered_direction);
 
@@ -401,14 +379,12 @@ __device__ inline float gpu_material_scattering_pdf(const GPUMaterial& material,
     return 0.0f;
 }
 
-// Evaluates the material's scattering contribution.
-//
-// For ordinary materials this is attenuation * scattering_pdf.
-// GGX uses the Cook-Torrance BRDF.
-__device__ inline GPUVec3 gpu_material_scattering_value(const GPUMaterial& material,
-                                                        const GPUScatterRecord& scatter,
-                                                        const GPURay& incoming_ray,
-                                                        const GPUTraversalResult& hit,
+/**
+ * Evaluates the material's scattering contribution. For ordinary materials this is attenuation * scattering_pdf. 
+ * GGX uses the Cook-Torrance BRDF.
+ */
+__device__ inline GPUVec3 gpu_material_scattering_value(const GPUMaterial& material, const GPUScatterRecord& scatter,
+                                                        const GPURay& incoming_ray, const GPUTraversalResult& hit,
                                                         const GPUVec3& scattered_direction) {
     GPUVec3 normal = gpu_hit_outward_normal(hit);
 

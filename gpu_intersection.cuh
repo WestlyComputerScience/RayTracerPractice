@@ -6,11 +6,13 @@
 struct GPURay {
     float origin_x, origin_y, origin_z;
     float direction_x, direction_y, direction_z;
-    float time;
+    float time; // for blur
 };
 
-__host__ __device__ inline GPURay gpu_primitive_to_local_ray(const GPUPrimitive& primitive,
-                                                             const GPURay& ray) {
+/**
+ * Transforms a world space ray into a pimitive's local coord space when primitive has an active transform.
+ */
+__host__ __device__ inline GPURay gpu_primitive_to_local_ray(const GPUPrimitive& primitive, const GPURay& ray) {
     if (!primitive.has_transform) {
         return ray;
     }
@@ -20,19 +22,19 @@ __host__ __device__ inline GPURay gpu_primitive_to_local_ray(const GPUPrimitive&
     const float translated_z = ray.origin_z - primitive.transform_offset_z;
 
     return GPURay{
-        primitive.transform_cos_theta * translated_x - primitive.transform_sin_theta * translated_z,
+        primitive.transform_cos_theta * translated_x - primitive.transform_sin_theta * translated_z, 
         translated_y,
         primitive.transform_sin_theta * translated_x + primitive.transform_cos_theta * translated_z,
-        primitive.transform_cos_theta * ray.direction_x -
-            primitive.transform_sin_theta * ray.direction_z,
-        ray.direction_y,
-        primitive.transform_sin_theta * ray.direction_x +
-            primitive.transform_cos_theta * ray.direction_z,
+        primitive.transform_cos_theta * ray.direction_x -primitive.transform_sin_theta * ray.direction_z,
+        ray.direction_y, 
+        primitive.transform_sin_theta * ray.direction_x + primitive.transform_cos_theta * ray.direction_z,
         ray.time};
 }
 
-__host__ __device__ inline void gpu_primitive_point_to_world(const GPUPrimitive& primitive,
-                                                             float& x, float& y, float& z) {
+/**
+ * Transforms a local-space 3D point back into world space for a transformed primitive.
+ */
+__host__ __device__ inline void gpu_primitive_point_to_world(const GPUPrimitive& primitive, float& x, float& y, float& z) {
     if (!primitive.has_transform) {
         return;
     }
@@ -40,15 +42,15 @@ __host__ __device__ inline void gpu_primitive_point_to_world(const GPUPrimitive&
     const float local_x = x;
     const float local_z = z;
 
-    x = primitive.transform_cos_theta * local_x + primitive.transform_sin_theta * local_z +
-        primitive.transform_offset_x;
+    x = primitive.transform_cos_theta * local_x + primitive.transform_sin_theta * local_z + primitive.transform_offset_x;
     y += primitive.transform_offset_y;
-    z = -primitive.transform_sin_theta * local_x + primitive.transform_cos_theta * local_z +
-        primitive.transform_offset_z;
+    z = -primitive.transform_sin_theta * local_x + primitive.transform_cos_theta * local_z + primitive.transform_offset_z;
 }
 
-__host__ __device__ inline void gpu_primitive_vector_to_world(const GPUPrimitive& primitive,
-                                                              float& x, float& z) {
+/**
+ * Rotates a local-space horizontal vector into a world space without applying translation.
+ */
+__host__ __device__ inline void gpu_primitive_vector_to_world(const GPUPrimitive& primitive, float& x, float& z) {
     if (!primitive.has_transform) {
         return;
     }
@@ -60,9 +62,10 @@ __host__ __device__ inline void gpu_primitive_vector_to_world(const GPUPrimitive
     z = -primitive.transform_sin_theta * local_x + primitive.transform_cos_theta * local_z;
 }
 
-// Returns whether a ray intersects a GPU bounding box.
-__host__ __device__ inline bool gpu_aabb_hit(const GPUBvhNode& box, const GPURay& ray,
-                                             float ray_t_min, float ray_t_max) {
+/** 
+* Returns whether a ray intersects a GPU bounding box.
+*/
+__host__ __device__ inline bool gpu_aabb_hit(const GPUBvhNode& box, const GPURay& ray, float ray_t_min, float ray_t_max) {
     const float origins[3] = {ray.origin_x, ray.origin_y, ray.origin_z};
 
     const float directions[3] = {ray.direction_x, ray.direction_y, ray.direction_z};

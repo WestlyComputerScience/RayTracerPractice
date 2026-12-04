@@ -6,6 +6,9 @@
 #include "gpu_intersection.cuh"
 #include "gpu_random.cuh"
 
+/**
+ * Computes a jittered 2D pixel offset inside a stratified grid cell.
+ */
 __device__ inline void gpu_sample_square_stratified(const GPUCamera& camera, int s_i, int s_j,
                                                     unsigned int& seed, float& offset_x,
                                                     float& offset_y) {
@@ -17,6 +20,9 @@ __device__ inline void gpu_sample_square_stratified(const GPUCamera& camera, int
     offset_y = ((s_j + random_y) * camera.recip_sqrt_spp) - 0.5f;
 }
 
+/**
+ * Generates 2 random floats in [0, 1).
+ */
 __device__ inline void gpu_random_in_unit_disk(unsigned int& seed, float& x, float& y) {
     while (true) {
         x = 2.0f * gpu_random_float(seed) - 1.0f;
@@ -28,6 +34,9 @@ __device__ inline void gpu_random_in_unit_disk(unsigned int& seed, float& x, flo
     }
 }
 
+/**
+ * Samples a random ray origin on the camera's lens for depth of field blur.
+ */
 __device__ inline GPUVec3 gpu_defocus_disk_sample(const GPUCamera& camera, unsigned int& seed) {
     float x;
     float y;
@@ -41,7 +50,9 @@ __device__ inline GPUVec3 gpu_defocus_disk_sample(const GPUCamera& camera, unsig
                    camera.center.z + x * camera.defocus_disk_u.z + y * camera.defocus_disk_v.z};
 }
 
-// Generates one center-of-pixel ray per pixel.
+/**
+ * Generates one center-of-pixel ray per pixel.
+ */
 __global__ void gpu_generate_camera_rays(GPUCamera camera, GPURay* rays) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -80,6 +91,9 @@ __global__ void gpu_generate_camera_rays(GPUCamera camera, GPURay* rays) {
                          ray_time};
 }
 
+/**
+ * CUDA kernel that generates stratified anti-aliaseds camera rays across all samples and pixels.
+ */
 __global__ void gpu_generate_camera_sample_rays(GPUCamera camera, GPURay* rays) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -119,14 +133,11 @@ __global__ void gpu_generate_camera_sample_rays(GPUCamera camera, GPURay* rays) 
     gpu_sample_square_stratified(camera, s_i, s_j, seed, offset_x, offset_y);
 
     // Calculate the sampled pixel location.
-    float pixel_x = camera.pixel00_loc.x + (i + offset_x) * camera.pixel_delta_u.x +
-                    (j + offset_y) * camera.pixel_delta_v.x;
+    float pixel_x = camera.pixel00_loc.x + (i + offset_x) * camera.pixel_delta_u.x + (j + offset_y) * camera.pixel_delta_v.x;
 
-    float pixel_y = camera.pixel00_loc.y + (i + offset_x) * camera.pixel_delta_u.y +
-                    (j + offset_y) * camera.pixel_delta_v.y;
+    float pixel_y = camera.pixel00_loc.y + (i + offset_x) * camera.pixel_delta_u.y + (j + offset_y) * camera.pixel_delta_v.y;
 
-    float pixel_z = camera.pixel00_loc.z + (i + offset_x) * camera.pixel_delta_u.z +
-                    (j + offset_y) * camera.pixel_delta_v.z;
+    float pixel_z = camera.pixel00_loc.z + (i + offset_x) * camera.pixel_delta_u.z + (j + offset_y) * camera.pixel_delta_v.z;
 
     // Determine the ray origin.
     GPUVec3 ray_origin = camera.center;
@@ -144,8 +155,7 @@ __global__ void gpu_generate_camera_sample_rays(GPUCamera camera, GPURay* rays) 
     const float ray_time = gpu_random_float(time_seed);
 
     // Store the generated ray.
-    rays[index] = GPURay{
-        ray_origin.x, ray_origin.y, ray_origin.z, direction_x, direction_y, direction_z, ray_time};
+    rays[index] = GPURay{ray_origin.x, ray_origin.y, ray_origin.z, direction_x, direction_y, direction_z, ray_time};
 }
 
 #endif

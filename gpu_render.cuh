@@ -491,8 +491,12 @@ __global__ void gpu_render_scene_multisample(
         for (int s_i = 0; s_i < camera.sqrt_spp; s_i++) {
             int sample_index = s_j * camera.sqrt_spp + s_i;
 
-            unsigned int seed =
-                gpu_hash_seed(static_cast<unsigned int>(index * sample_count + sample_index + 1));
+            const unsigned long long sample_key =
+                static_cast<unsigned long long>(index) *
+                    static_cast<unsigned long long>(sample_count) +
+                static_cast<unsigned int>(sample_index + 1);
+            unsigned int seed = gpu_hash_seed(camera.random_seed +
+                                              static_cast<unsigned int>(sample_key));
 
             float offset_x;
             float offset_y;

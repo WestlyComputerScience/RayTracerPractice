@@ -26,6 +26,7 @@ struct GPUCamera {
     int max_ray_bounces;
     int sqrt_spp;
     float recip_sqrt_spp;
+    unsigned int random_seed;
 
     float background_r;
     float background_g;

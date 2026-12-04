@@ -198,7 +198,7 @@ class DiffuseLight : public Material {
         }
 
         /**
-        * Calculates the light spectrum and intensity at a given point.
+        * Calculates emitted radiance at a given point.
         */
         Color emitted(const Ray& r_in, const HitRecord& rec, real u, real v, const Point3& p) const override {
             if (!rec.front_face) return Color(0, 0, 0);

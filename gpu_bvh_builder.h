@@ -8,21 +8,27 @@
 
 #include "gpu_scene.h"
 
-// Returns the minimum bounding-box coordinate along an axis.
+/**
+ * Returns the minimum bounding-box coordinate along an axis.
+ */
 inline float gpu_box_min(const GPUPrimitive& primitive, int axis) {
     if (axis == 1) return primitive.min_y;
     if (axis == 2) return primitive.min_z;
     return primitive.min_x;
 }
 
-// Returns the maximum bounding-box coordinate along an axis.
+/**
+ * Returns the maximum bounding-box coordinate along an axis.
+ */
 inline float gpu_box_max(const GPUPrimitive& primitive, int axis) {
     if (axis == 1) return primitive.max_y;
     if (axis == 2) return primitive.max_z;
     return primitive.max_x;
 }
 
-// Builds one node and returns its index in the flattened array.
+/**
+ * Builds one node and returns its index in the flattened array.
+ */
 inline int build_gpu_bvh_node(GPUScene& scene, size_t start, size_t end) {
     int node_index = static_cast<int>(scene.bvh_nodes.size());
 
@@ -100,7 +106,9 @@ inline int build_gpu_bvh_node(GPUScene& scene, size_t start, size_t end) {
     return node_index;
 }
 
-// Builds the complete flattened GPU BVH.
+/**
+ * Builds the complete flattened GPU BVH.
+ */
 inline void build_gpu_bvh(GPUScene& scene) {
     scene.bvh_nodes.clear();
 

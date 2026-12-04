@@ -87,7 +87,7 @@ class Camera {
             const Ray& r,
             int depth,
             const Hittable& world,
-            const Hittable& lights
+            const HittableList& lights
         ) const {
             if (depth <= 0) return Color(0, 0, 0);
 
@@ -112,6 +112,27 @@ class Camera {
                         world,
                         lights
                     );
+            }
+
+            if (lights.objects.empty()) {
+                Ray scattered(rec.p, srec.pdf_ptr->generate(), r.time());
+                real pdf_value = srec.pdf_ptr->value(scattered.direction());
+
+                if (pdf_value <= 1e-8)
+                    return color_from_emission;
+
+                Color sample_color =
+                    ray_color(scattered, depth - 1, world, lights);
+
+                Color scattering_value = rec.mat->scattering_value(
+                    r,
+                    rec,
+                    scattered,
+                    srec.attenuation
+                );
+
+                return color_from_emission
+                    + scattering_value * (1.0 / pdf_value) * sample_color;
             }
 
             shared_ptr<Pdf> light_ptr =
@@ -230,12 +251,12 @@ class Camera {
         /**
         * Main entry point executing scene rendering and PPM output.
         */
-        void render(const Hittable& world, const Hittable& lights) {
+        void render(const Hittable& world, const HittableList& lights) {
             initialize();
             render_initialized(world, lights);
         }
 
-        void render_initialized(const Hittable& world, const Hittable& lights) {
+        void render_initialized(const Hittable& world, const HittableList& lights) {
             omp_set_num_threads(14);
 
             std::vector<std::vector<Color>> framebuffer(

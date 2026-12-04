@@ -3,6 +3,9 @@
 
 #include "common_constants.h"
 
+/**
+ * Data bundle of camera settings to share between the CPU and GPU.
+ */
 struct CameraConfig {
     int image_width = 100;
 

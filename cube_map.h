@@ -4,6 +4,9 @@
 #include "common_constants.h"
 #include "rtw_stb_image.h"
 
+/**
+ * Faces for cube mapping.
+ */
 enum class Face {
     pos_x,
     neg_x,
@@ -13,6 +16,9 @@ enum class Face {
     neg_z
 };
 
+/**
+ * Environment mapping of choice was cube mapping.
+ */
 class CubeMap {
     private:
         std::array<std::shared_ptr<RtwImage>, 6> faces;

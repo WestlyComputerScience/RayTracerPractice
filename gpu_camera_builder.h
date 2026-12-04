@@ -4,11 +4,17 @@
 #include "camera.h"
 #include "gpu_camera.h"
 
+/**
+ * Converts the CPU vec3 into a more GPU-compatible format.
+ */
 inline GPUVec3 convert_vec3_to_gpu(const Vec3& v) {
     return GPUVec3{static_cast<float>(v.x()), static_cast<float>(v.y()), static_cast<float>(v.z())};
 }
 
-inline GPUCamera build_gpu_camera(const Camera& camera) {
+/**
+ * Builds a GPU-friendly camera from a Camera instance.
+ */
+inline GPUCamera build_gpu_camera(const Camera& camera, unsigned int random_seed = 1) {
     GPUCamera gpu_camera{};
 
     gpu_camera.center = convert_vec3_to_gpu(camera.get_center());
@@ -33,6 +39,7 @@ inline GPUCamera build_gpu_camera(const Camera& camera) {
     gpu_camera.sqrt_spp = static_cast<int>(std::sqrt(camera.config.samples_per_pixel));
 
     gpu_camera.recip_sqrt_spp = 1.0f / gpu_camera.sqrt_spp;
+    gpu_camera.random_seed = random_seed;
 
     gpu_camera.max_ray_bounces = camera.config.max_ray_bounces;
 
