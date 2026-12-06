@@ -5,29 +5,30 @@
 
 namespace {
 
-void check_cuda_error(cudaError_t error, const char* operation) {
-    if (error != cudaSuccess) {
-        throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(error));
-    }
-}
-
-template <typename T> void upload_array(T*& device_pointer, const std::vector<T>& host_data) {
-    if (host_data.empty()) {
-        device_pointer = nullptr;
-        return;
+    void check_cuda_error(cudaError_t error, const char* operation) {
+        if (error != cudaSuccess) {
+            throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(error));
+        }
     }
 
-    size_t bytes = host_data.size() * sizeof(T);
+    template <typename T> void upload_array(T*& device_pointer, const std::vector<T>& host_data) {
+        if (host_data.empty()) {
+            device_pointer = nullptr;
+            return;
+        }
 
-    check_cuda_error(cudaMalloc(reinterpret_cast<void**>(&device_pointer), bytes),
-                     "cudaMalloc failed");
+        size_t bytes = host_data.size() * sizeof(T);
 
-    check_cuda_error(cudaMemcpy(device_pointer, host_data.data(), bytes, cudaMemcpyHostToDevice),
-                     "cudaMemcpy to GPU failed");
+        check_cuda_error(cudaMalloc(reinterpret_cast<void**>(&device_pointer), bytes), "cudaMalloc failed");
+
+        check_cuda_error(cudaMemcpy(device_pointer, host_data.data(), bytes, cudaMemcpyHostToDevice), "cudaMemcpy to GPU failed");
+    }
+
 }
 
-} // namespace
-
+/**
+ * Populates element counts and uploads all scene vectors.
+ */
 GPUDeviceScene upload_gpu_scene(const GPUScene& scene) {
     GPUDeviceScene device_scene{};
 

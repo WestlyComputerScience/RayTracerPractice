@@ -5,15 +5,16 @@
 #include "gpu_random.cuh"
 #include "gpu_vec3.cuh"
 
-// GPU equivalent of the CPU Onb class.
+/**
+ * Builds and stores a right-handed orthonormal basis aligned to a given normal on the GPU.
+ */
 struct GPUOnb {
     GPUVec3 axis[3];
 
     __device__ explicit GPUOnb(const GPUVec3& normal) {
         axis[2] = gpu_unit_vector(normal);
 
-        GPUVec3 a =
-            (fabsf(axis[2].x) > 0.9f) ? GPUVec3{0.0f, 1.0f, 0.0f} : GPUVec3{1.0f, 0.0f, 0.0f};
+        GPUVec3 a =(fabsf(axis[2].x) > 0.9f) ? GPUVec3{0.0f, 1.0f, 0.0f} : GPUVec3{1.0f, 0.0f, 0.0f};
 
         axis[1] = gpu_unit_vector(gpu_cross(axis[2], a));
         axis[0] = gpu_cross(axis[2], axis[1]);
@@ -30,12 +31,12 @@ struct GPUOnb {
     }
 };
 
-// Samples a random point inside the unit sphere.
+/**
+ * Samples a random point inside the unit sphere.
+ */
 __device__ inline GPUVec3 gpu_random_in_unit_sphere(unsigned int& seed) {
     while (true) {
-        GPUVec3 point{2.0f * gpu_random_float(seed) - 1.0f,
-                      2.0f * gpu_random_float(seed) - 1.0f,
-                      2.0f * gpu_random_float(seed) - 1.0f};
+        GPUVec3 point{2.0f * gpu_random_float(seed) - 1.0f, 2.0f * gpu_random_float(seed) - 1.0f, 2.0f * gpu_random_float(seed) - 1.0f};
 
         if (gpu_length_squared(point) < 1.0f) {
             return point;
@@ -43,7 +44,9 @@ __device__ inline GPUVec3 gpu_random_in_unit_sphere(unsigned int& seed) {
     }
 }
 
-// Samples a random unit-length direction.
+/**
+ * Samples a random unit-length direction.
+ */
 __device__ inline GPUVec3 gpu_random_unit_vector(unsigned int& seed) {
     while (true) {
         GPUVec3 point = gpu_random_in_unit_sphere(seed);
@@ -55,8 +58,9 @@ __device__ inline GPUVec3 gpu_random_unit_vector(unsigned int& seed) {
     }
 }
 
-// Samples a random point inside the hemisphere
-// oriented in the direction of the supplied normal.
+/**
+ * Samples a random point inside the hemisphere oriented in the direction of the supplied normal.
+ */
 __device__ inline GPUVec3 gpu_random_in_hemisphere(const GPUVec3& normal, unsigned int& seed) {
     GPUVec3 point = gpu_random_in_unit_sphere(seed);
 
@@ -67,7 +71,9 @@ __device__ inline GPUVec3 gpu_random_in_hemisphere(const GPUVec3& normal, unsign
     return -point;
 }
 
-// Generates a cosine-weighted direction in local coordinates.
+/**
+ * Generates a cosine-weighted direction in local coordinates.
+ */
 __device__ inline GPUVec3 gpu_cosine_sample_hemisphere(unsigned int& seed) {
     float r1 = gpu_random_float(seed);
     float r2 = gpu_random_float(seed);
@@ -81,7 +87,9 @@ __device__ inline GPUVec3 gpu_cosine_sample_hemisphere(unsigned int& seed) {
     return GPUVec3{x, y, z};
 }
 
-// Generates a cosine-weighted direction around a surface normal.
+/**
+ * Generates a cosine-weighted direction around a surface normal.
+ */
 __device__ inline GPUVec3 gpu_random_cosine_direction(const GPUVec3& normal, unsigned int& seed) {
     GPUOnb basis(normal);
 

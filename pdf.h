@@ -271,6 +271,4 @@ inline void test_ggx_pdf_normalization() {
               << integral << '\n';
 }
 
-
-
 #endif

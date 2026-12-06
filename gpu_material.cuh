@@ -158,8 +158,7 @@ __device__ inline bool gpu_material_scatter(const GPUMaterial& material, const G
     GPUVec3 unit_direction = gpu_unit_vector(incoming_direction);
 
     if (material.type == GPUMaterialType::Lambertian) {
-        scatter.attenuation =
-            material.albedo_texture_index >= 0
+        scatter.attenuation = material.albedo_texture_index >= 0
                 ? gpu_texture_value(texture_context, material.albedo_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                 : GPUVec3{material.albedo_r, material.albedo_g, material.albedo_b};
 
@@ -181,8 +180,7 @@ __device__ inline bool gpu_material_scatter(const GPUMaterial& material, const G
 
         GPUVec3 scattered_direction = reflected + material.roughness * fuzz_direction;
 
-        scatter.attenuation =
-            material.albedo_texture_index >= 0
+        scatter.attenuation = material.albedo_texture_index >= 0
                 ? gpu_texture_value(texture_context, material.albedo_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                 : GPUVec3{material.albedo_r, material.albedo_g, material.albedo_b};
 
@@ -198,8 +196,7 @@ __device__ inline bool gpu_material_scatter(const GPUMaterial& material, const G
 
         scatter.skip_pdf = true;
 
-        float refraction_ratio =
-            front_face ? 1.0f / material.refractive_index : material.refractive_index;
+        float refraction_ratio = front_face ? 1.0f / material.refractive_index : material.refractive_index;
 
         float cos_theta = fminf(gpu_dot(-unit_direction, normal), 1.0f);
 
@@ -227,8 +224,7 @@ __device__ inline bool gpu_material_scatter(const GPUMaterial& material, const G
     }
 
     if (material.type == GPUMaterialType::Isotropic) {
-        scatter.attenuation =
-            material.albedo_texture_index >= 0
+        scatter.attenuation = material.albedo_texture_index >= 0
                 ? gpu_texture_value(texture_context, material.albedo_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                 : GPUVec3{material.albedo_r, material.albedo_g, material.albedo_b};
 
@@ -254,8 +250,7 @@ __device__ inline bool gpu_material_scatter(const GPUMaterial& material, const G
                              : GPUVec3{material.albedo_r, material.albedo_g, material.albedo_b};
 
         // F0 = 0.04 * (1 - metalness) + albedo * metalness.
-        GPUVec3 f0 = GPUVec3{0.04f, 0.04f, 0.04f} * (1.0f - material.metalness) +
-                     albedo * material.metalness;
+        GPUVec3 f0 = GPUVec3{0.04f, 0.04f, 0.04f} * (1.0f - material.metalness) + albedo * material.metalness;
 
         scatter.attenuation = f0;
 

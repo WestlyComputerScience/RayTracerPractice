@@ -97,19 +97,6 @@ class Translate : public Hittable {
 /**
 * A decorator that rotates any hittable object. The idea is to rotate a point/vector by theta around the Y-axis with matrix multiplication.
 * Then, to rotate by +theta, we transform the incoming ray by the inverse rotation -theta (below is a visual representation for myself in debugging).
-* 
-* Initially:
-* ---------------------------
-* | cos(theta) 0 sin(theta) |
-* |     0      1       0    |
-* |-sin(theta) 0 cos(theta) |
-* ---------------------------
-* Rotated:
-* ---------------------------
-* | cos(theta) 0 -sin(theta)|
-* |     0      1       0    |
-* | sin(theta) 0 cos(theta) |
-* ---------------------------
 */
 class RotateY : public Hittable {
     private:

@@ -3,6 +3,10 @@
 
 #include "common_constants.h"
 
+/**
+ * Orthonormal basis class. It builds a right-handed coordinate frame around a given normal direction 
+ * and transforms local sample vectors into world space.
+ */
 class Onb {
     private:
         Vec3 axis[3];

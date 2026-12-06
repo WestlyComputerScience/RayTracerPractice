@@ -10,43 +10,47 @@
 #include "gpu_scene.cuh"
 
 namespace {
+    /**
+     * Checks CUDA runtime status code and checks if it needs to through an error.
+     */
+    void check_cuda_error(cudaError_t error, const char* operation) {
+        if (error != cudaSuccess) {
+            throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(error));
+        }
+    }
 
-void check_cuda_error(cudaError_t error, const char* operation) {
-    if (error != cudaSuccess) {
-        throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(error));
+    /**
+     * Narrows size_t buffer/element count to int for kernel params.
+     */
+    int checked_count(size_t count, const char* name) {
+        if (count > static_cast<size_t>(std::numeric_limits<int>::max())) {
+            throw std::runtime_error(std::string("GPU scene has too many ") + name + ".");
+        }
+
+        return static_cast<int>(count);
     }
 }
 
-int checked_count(size_t count, const char* name) {
-    if (count > static_cast<size_t>(std::numeric_limits<int>::max())) {
-        throw std::runtime_error(std::string("GPU scene has too many ") + name + ".");
-    }
-
-    return static_cast<int>(count);
-}
-
-} // namespace
-
+/**
+ * Uploads a GPU scene to GPU memory, launches a bunch of render scene multisample CUDA kernel over all image pixels, 
+ * copies the rendered frame buffer back to host, cleans up GPU allocations, and returns flat RGB.
+ */
 std::vector<float> render_gpu_scene(const GPUScene& scene, const GPUCamera& camera) {
     if (camera.image_width <= 0 || camera.image_height <= 0) {
         throw std::invalid_argument("GPU camera dimensions must be positive.");
     }
 
-    const size_t pixel_count =
-        static_cast<size_t>(camera.image_width) * static_cast<size_t>(camera.image_height);
+    const size_t pixel_count = static_cast<size_t>(camera.image_width) * static_cast<size_t>(camera.image_height);
     std::vector<GPUColor> pixels(pixel_count);
 
     GPUDeviceScene device_scene = upload_gpu_scene(scene);
     GPUColor* device_pixels = nullptr;
 
     try {
-        check_cuda_error(cudaMalloc(reinterpret_cast<void**>(&device_pixels),
-                                    pixel_count * sizeof(GPUColor)),
-                         "cudaMalloc for GPU framebuffer failed");
+        check_cuda_error(cudaMalloc(reinterpret_cast<void**>(&device_pixels), pixel_count * sizeof(GPUColor)), "cudaMalloc for GPU framebuffer failed");
 
         constexpr int threads_per_block = 256;
-        const int block_count =
-            static_cast<int>((pixel_count + threads_per_block - 1) / threads_per_block);
+        const int block_count = static_cast<int>((pixel_count + threads_per_block - 1) / threads_per_block);
 
         gpu_render_scene_multisample<<<block_count, threads_per_block>>>(
             camera,
@@ -72,11 +76,7 @@ std::vector<float> render_gpu_scene(const GPUScene& scene, const GPUCamera& came
 
         check_cuda_error(cudaGetLastError(), "GPU render kernel launch failed");
         check_cuda_error(cudaDeviceSynchronize(), "GPU render kernel execution failed");
-        check_cuda_error(cudaMemcpy(pixels.data(),
-                                    device_pixels,
-                                    pixel_count * sizeof(GPUColor),
-                                    cudaMemcpyDeviceToHost),
-                         "GPU framebuffer copy failed");
+        check_cuda_error(cudaMemcpy(pixels.data(), device_pixels, pixel_count * sizeof(GPUColor), cudaMemcpyDeviceToHost), "GPU framebuffer copy failed");
         cudaError_t framebuffer_release_error = cudaFree(device_pixels);
         device_pixels = nullptr;
         check_cuda_error(framebuffer_release_error, "GPU framebuffer release failed");

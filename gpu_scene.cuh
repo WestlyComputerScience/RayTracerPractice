@@ -7,7 +7,9 @@
 
 #include "gpu_scene.h"
 
-// Holds GPU memory pointers for an uploaded scene.
+/**
+ * Holds GPU memory pointers for an uploaded scene.
+ */
 struct GPUDeviceScene {
     GPUBvhNode* bvh_nodes = nullptr;
     GPUPrimitive* primitives = nullptr;
@@ -29,6 +31,7 @@ struct GPUDeviceScene {
     size_t texture_pixel_count = 0;
     size_t perlin_count = 0;
 };
+
 // Uploads a CPU GPUScene to CUDA device memory.
 GPUDeviceScene upload_gpu_scene(const GPUScene& scene);
 

@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <vector>
 
-// Identifies the type of primitive stored in the GPU scene.
+/**
+ * Identifies the type of primitive stored in the GPU scene.
+ */
 enum class GPUPrimitiveType : uint32_t {
     Quad,
     Triangle,
@@ -23,7 +25,6 @@ enum class GPUPrimitiveType : uint32_t {
     TangleCube
 };
 
-// GPU-compatible BVH node.
 struct GPUBvhNode {
     float min_x, min_y, min_z;
     float max_x, max_y, max_z;
@@ -35,7 +36,6 @@ struct GPUBvhNode {
     int primitive_count;
 };
 
-// GPU-compatible primitive data.
 struct GPUPrimitive {
     GPUPrimitiveType type;
 
@@ -76,7 +76,6 @@ struct GPUMedium {
     float center_velocity_z;
 };
 
-// GPU material types.
 enum class GPUMaterialType : uint32_t {
     Lambertian,
     Metal,
@@ -86,7 +85,12 @@ enum class GPUMaterialType : uint32_t {
     GGX
 };
 
-enum class GPUTextureType : uint32_t { SolidColor, Checker, Image, Noise };
+enum class GPUTextureType : uint32_t { 
+    SolidColor, 
+    Checker, 
+    Image, 
+    Noise 
+};
 
 struct GPUTexture {
     GPUTextureType type;
@@ -120,7 +124,6 @@ struct GPUPerlin {
     int perm_z[256];
 };
 
-// GPU-compatible material data.
 struct GPUMaterial {
     GPUMaterialType type;
 
@@ -145,7 +148,9 @@ struct GPUMaterial {
     int emission_texture_index = -1;
 };
 
-// Complete GPU scene data.
+/**
+ * Complete GPU scene data.
+ */
 struct GPUScene {
     std::vector<GPUBvhNode> bvh_nodes;
     std::vector<GPUPrimitive> primitives;

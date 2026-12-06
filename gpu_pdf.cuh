@@ -7,19 +7,16 @@
 #include "gpu_scene.h"
 #include "gpu_vec3.cuh"
 
-// GPU equivalent of CosinePdf.
 struct GPUCosinePdf {
     float normal_x;
     float normal_y;
     float normal_z;
 };
 
-// GPU equivalent of MixturePdf.
 struct GPUMixturePdf {
     bool sample_hittable;
 };
 
-// GPU equivalent of GGXPdf.
 struct GPUGGXPdf {
     float normal_x;
     float normal_y;
@@ -42,10 +39,12 @@ struct GPUGGXPdf {
 
 struct GPUSpherePdf {};
 
+/**
+ * Evaluate cosine-weighted hemisphere PDF for a given direction.
+ */
 __device__ inline float gpu_cosine_pdf_value(const GPUCosinePdf& pdf, float direction_x,
                                              float direction_y, float direction_z) {
-    float length =
-        sqrtf(direction_x * direction_x + direction_y * direction_y + direction_z * direction_z);
+    float length = sqrtf(direction_x * direction_x + direction_y * direction_y + direction_z * direction_z);
 
     if (length <= 1e-8f) {
         return 0.0f;
@@ -60,8 +59,10 @@ __device__ inline float gpu_cosine_pdf_value(const GPUCosinePdf& pdf, float dire
     return fmaxf(0.0f, cosine_theta / 3.14159265358979323846f);
 }
 
-__device__ inline void gpu_cosine_pdf_generate(const GPUCosinePdf& pdf, unsigned int& seed,
-                                               float& direction_x, float& direction_y,
+/**
+ * Samples a cosine-weighted direction around the pdf normal.
+ */
+__device__ inline void gpu_cosine_pdf_generate(const GPUCosinePdf& pdf, unsigned int& seed, float& direction_x, float& direction_y,
                                                float& direction_z) {
     constexpr float pi = 3.14159265358979323846f;
 
@@ -111,8 +112,10 @@ __device__ inline float gpu_sphere_pdf_value() {
     return 1.0f / (4.0f * 3.14159265358979323846f);
 }
 
-__device__ inline void gpu_sphere_pdf_generate(unsigned int& seed, float& direction_x,
-                                               float& direction_y, float& direction_z) {
+/**
+ * Samples a random point on a quad and computes the unnormalized direction vector from pdf origin to that point.
+ */
+__device__ inline void gpu_sphere_pdf_generate(unsigned int& seed, float& direction_x, float& direction_y, float& direction_z) {
     GPUVec3 direction = gpu_random_unit_vector(seed);
 
     direction_x = direction.x;
@@ -120,15 +123,16 @@ __device__ inline void gpu_sphere_pdf_generate(unsigned int& seed, float& direct
     direction_z = direction.z;
 }
 
-// GPU equivalent of HittablePdf.
 struct GPUHittablePdf {
     float origin_x;
     float origin_y;
     float origin_z;
 };
 
-__device__ inline float gpu_quad_pdf_value_local(const GPUPrimitive& primitive,
-                                                 const GPUHittablePdf& pdf, float direction_x,
+/**
+ * Evaluates the solid-angle PDF of a quad light.
+ */
+__device__ inline float gpu_quad_pdf_value_local(const GPUPrimitive& primitive, const GPUHittablePdf& pdf, float direction_x,
                                                  float direction_y, float direction_z) {
     constexpr float epsilon = 1e-8f;
 
@@ -222,11 +226,9 @@ __device__ inline float gpu_quad_pdf_value_local(const GPUPrimitive& primitive,
     }
 
     // Match Quad::pdf_value().
-    float distance_squared =
-        t * t * (direction_x * direction_x + direction_y * direction_y + direction_z * direction_z);
+    float distance_squared = t * t * (direction_x * direction_x + direction_y * direction_y + direction_z * direction_z);
 
-    float direction_length =
-        sqrtf(direction_x * direction_x + direction_y * direction_y + direction_z * direction_z);
+    float direction_length = sqrtf(direction_x * direction_x + direction_y * direction_y + direction_z * direction_z);
 
     if (direction_length < epsilon) {
         return 0.0f;
@@ -241,12 +243,12 @@ __device__ inline float gpu_quad_pdf_value_local(const GPUPrimitive& primitive,
     return distance_squared / (cosine * area);
 }
 
-__device__ inline float gpu_quad_pdf_value(const GPUPrimitive& primitive, const GPUHittablePdf& pdf,
-                                           float direction_x, float direction_y,
+/**
+ * Transforms origin and direction into the quads local space.
+ */
+__device__ inline float gpu_quad_pdf_value(const GPUPrimitive& primitive, const GPUHittablePdf& pdf, float direction_x, float direction_y,
                                            float direction_z) {
-    const GPURay local_ray = gpu_primitive_to_local_ray(
-        primitive,
-        GPURay{pdf.origin_x, pdf.origin_y, pdf.origin_z, direction_x, direction_y, direction_z});
+    const GPURay local_ray = gpu_primitive_to_local_ray(primitive, GPURay{pdf.origin_x, pdf.origin_y, pdf.origin_z, direction_x, direction_y, direction_z});
 
     return gpu_quad_pdf_value_local(
         primitive,
@@ -256,22 +258,20 @@ __device__ inline float gpu_quad_pdf_value(const GPUPrimitive& primitive, const 
         local_ray.direction_z);
 }
 
-__device__ inline void gpu_quad_pdf_generate_local(const GPUPrimitive& primitive,
-                                                   const GPUHittablePdf& pdf, unsigned int& seed,
-                                                   float& direction_x, float& direction_y,
-                                                   float& direction_z) {
+/**
+ * Samples a random point on the quad and computes the unormalized direction vector from pdf origin to that point.
+ */
+__device__ inline void gpu_quad_pdf_generate_local(const GPUPrimitive& primitive, const GPUHittablePdf& pdf, unsigned int& seed,
+                                                   float& direction_x, float& direction_y, float& direction_z) {
     // Sample a random point on the quad.
     float r1 = gpu_random_float(seed);
     float r2 = gpu_random_float(seed);
 
-    float point_x =
-        primitive.parameters[0] + r1 * primitive.parameters[3] + r2 * primitive.parameters[6];
+    float point_x = primitive.parameters[0] + r1 * primitive.parameters[3] + r2 * primitive.parameters[6];
 
-    float point_y =
-        primitive.parameters[1] + r1 * primitive.parameters[4] + r2 * primitive.parameters[7];
+    float point_y = primitive.parameters[1] + r1 * primitive.parameters[4] + r2 * primitive.parameters[7];
 
-    float point_z =
-        primitive.parameters[2] + r1 * primitive.parameters[5] + r2 * primitive.parameters[8];
+    float point_z = primitive.parameters[2] + r1 * primitive.parameters[5] + r2 * primitive.parameters[8];
 
     // Return the direction from the sampling origin.
     direction_x = point_x - pdf.origin_x;
@@ -279,24 +279,20 @@ __device__ inline void gpu_quad_pdf_generate_local(const GPUPrimitive& primitive
     direction_z = point_z - pdf.origin_z;
 }
 
-__device__ inline void gpu_quad_pdf_generate(const GPUPrimitive& primitive,
-                                             const GPUHittablePdf& pdf, unsigned int& seed,
-                                             float& direction_x, float& direction_y,
-                                             float& direction_z) {
-    const GPURay local_ray = gpu_primitive_to_local_ray(
-        primitive, GPURay{pdf.origin_x, pdf.origin_y, pdf.origin_z, 0.0f, 0.0f, 0.0f});
+/**
+ * Converts the origin to local space, calls other functions to pcik a point using 2 uniform samples, 
+ * then transforms the sampled point back to world space.
+ */
+__device__ inline void gpu_quad_pdf_generate(const GPUPrimitive& primitive, const GPUHittablePdf& pdf, unsigned int& seed,
+                                             float& direction_x, float& direction_y, float& direction_z) {
+    const GPURay local_ray = gpu_primitive_to_local_ray(primitive, GPURay{pdf.origin_x, pdf.origin_y, pdf.origin_z, 0.0f, 0.0f, 0.0f});
 
     float local_direction_x;
     float local_direction_y;
     float local_direction_z;
 
-    gpu_quad_pdf_generate_local(
-        primitive,
-        GPUHittablePdf{local_ray.origin_x, local_ray.origin_y, local_ray.origin_z},
-        seed,
-        local_direction_x,
-        local_direction_y,
-        local_direction_z);
+    gpu_quad_pdf_generate_local(primitive, GPUHittablePdf{local_ray.origin_x, local_ray.origin_y, local_ray.origin_z}, seed,
+        local_direction_x, local_direction_y, local_direction_z);
 
     float point_x = local_ray.origin_x + local_direction_x;
     float point_y = local_ray.origin_y + local_direction_y;
@@ -313,10 +309,11 @@ __device__ inline bool gpu_is_sampleable_light(const GPUPrimitive& primitive) {
     return primitive.type == GPUPrimitiveType::Quad || primitive.type == GPUPrimitiveType::Sphere;
 }
 
-__device__ inline float gpu_sphere_light_pdf_value_local(const GPUPrimitive& primitive,
-                                                         const GPUHittablePdf& pdf,
-                                                         float direction_x, float direction_y,
-                                                         float direction_z) {
+/**
+ * Evaluates the solid-angle PDF of sampling a sphere light from pdf origin.
+ */
+__device__ inline float gpu_sphere_light_pdf_value_local(const GPUPrimitive& primitive, const GPUHittablePdf& pdf, float direction_x, 
+                                                         float direction_y, float direction_z) {
     constexpr float epsilon = 1e-8f;
     constexpr float pi = 3.14159265358979323846f;
 
@@ -333,18 +330,15 @@ __device__ inline float gpu_sphere_light_pdf_value_local(const GPUPrimitive& pri
     const float to_center_y = center_y - pdf.origin_y;
     const float to_center_z = center_z - pdf.origin_z;
 
-    const float direction_length_squared =
-        direction_x * direction_x + direction_y * direction_y + direction_z * direction_z;
+    const float direction_length_squared = direction_x * direction_x + direction_y * direction_y + direction_z * direction_z;
 
     if (direction_length_squared <= epsilon * epsilon) {
         return 0.0f;
     }
 
-    const float half_b =
-        direction_x * to_center_x + direction_y * to_center_y + direction_z * to_center_z;
+    const float half_b = direction_x * to_center_x + direction_y * to_center_y + direction_z * to_center_z;
 
-    const float center_distance_squared =
-        to_center_x * to_center_x + to_center_y * to_center_y + to_center_z * to_center_z;
+    const float center_distance_squared = to_center_x * to_center_x + to_center_y * to_center_y + to_center_z * to_center_z;
 
     const float c = center_distance_squared - radius * radius;
     const float discriminant = half_b * half_b - direction_length_squared * c;
@@ -365,13 +359,15 @@ __device__ inline float gpu_sphere_light_pdf_value_local(const GPUPrimitive& pri
         return 1.0f / (4.0f * pi);
     }
 
-    const float cos_theta_max =
-        sqrtf(fmaxf(0.0f, 1.0f - radius * radius / center_distance_squared));
+    const float cos_theta_max = sqrtf(fmaxf(0.0f, 1.0f - radius * radius / center_distance_squared));
     const float solid_angle = 2.0f * pi * (1.0f - cos_theta_max);
 
     return solid_angle > epsilon ? 1.0f / solid_angle : 0.0f;
 }
 
+/**
+ * Ensures the primitive is a Sphere and maps the ray to local space.
+ */
 __device__ inline float gpu_sphere_light_pdf_value(const GPUPrimitive& primitive,
                                                    const GPUHittablePdf& pdf, float direction_x,
                                                    float direction_y, float direction_z) {
@@ -379,23 +375,17 @@ __device__ inline float gpu_sphere_light_pdf_value(const GPUPrimitive& primitive
         return 0.0f;
     }
 
-    const GPURay local_ray = gpu_primitive_to_local_ray(
-        primitive,
-        GPURay{
-            pdf.origin_x, pdf.origin_y, pdf.origin_z, direction_x, direction_y, direction_z, 0.0f});
+    const GPURay local_ray = gpu_primitive_to_local_ray(primitive, GPURay{pdf.origin_x, pdf.origin_y, pdf.origin_z, direction_x, direction_y, direction_z, 0.0f});
 
-    return gpu_sphere_light_pdf_value_local(
-        primitive,
-        GPUHittablePdf{local_ray.origin_x, local_ray.origin_y, local_ray.origin_z},
-        local_ray.direction_x,
-        local_ray.direction_y,
-        local_ray.direction_z);
+    return gpu_sphere_light_pdf_value_local(primitive, GPUHittablePdf{local_ray.origin_x, local_ray.origin_y, local_ray.origin_z},
+        local_ray.direction_x, local_ray.direction_y, local_ray.direction_z);
 }
 
-__device__ inline bool gpu_sphere_light_pdf_generate(const GPUPrimitive& primitive,
-                                                     const GPUHittablePdf& pdf, unsigned int& seed,
-                                                     float& direction_x, float& direction_y,
-                                                     float& direction_z) {
+/**
+ * Generates a sampled direction towards a Sphere primitive from pdf origin.
+ */
+__device__ inline bool gpu_sphere_light_pdf_generate(const GPUPrimitive& primitive, const GPUHittablePdf& pdf, unsigned int& seed,
+                                                     float& direction_x, float& direction_y, float& direction_z) {
     constexpr float pi = 3.14159265358979323846f;
 
     direction_x = 0.0f;
@@ -406,15 +396,14 @@ __device__ inline bool gpu_sphere_light_pdf_generate(const GPUPrimitive& primiti
         return false;
     }
 
-    const GPURay local_ray = gpu_primitive_to_local_ray(
-        primitive, GPURay{pdf.origin_x, pdf.origin_y, pdf.origin_z, 0.0f, 0.0f, 0.0f, 0.0f});
+    const GPURay local_ray = gpu_primitive_to_local_ray(primitive, GPURay{pdf.origin_x, pdf.origin_y, pdf.origin_z, 
+        0.0f, 0.0f, 0.0f, 0.0f});
 
     const float to_center_x = primitive.parameters[0] - local_ray.origin_x;
     const float to_center_y = primitive.parameters[1] - local_ray.origin_y;
     const float to_center_z = primitive.parameters[2] - local_ray.origin_z;
 
-    const float center_distance_squared =
-        to_center_x * to_center_x + to_center_y * to_center_y + to_center_z * to_center_z;
+    const float center_distance_squared = to_center_x * to_center_x + to_center_y * to_center_y + to_center_z * to_center_z;
     const float radius = primitive.parameters[3];
     const float radius_squared = radius * radius;
 
@@ -423,8 +412,7 @@ __device__ inline bool gpu_sphere_light_pdf_generate(const GPUPrimitive& primiti
     if (center_distance_squared < radius_squared) {
         local_direction = gpu_random_unit_vector(seed);
     } else {
-        const float cos_theta_max =
-            sqrtf(fmaxf(0.0f, 1.0f - radius_squared / center_distance_squared));
+        const float cos_theta_max = sqrtf(fmaxf(0.0f, 1.0f - radius_squared / center_distance_squared));
         const float r1 = gpu_random_float(seed);
         const float r2 = gpu_random_float(seed);
         const float z = 1.0f + r2 * (cos_theta_max - 1.0f);
@@ -445,10 +433,12 @@ __device__ inline bool gpu_sphere_light_pdf_generate(const GPUPrimitive& primiti
     return true;
 }
 
-__device__ inline float gpu_hittable_pdf_value(const GPUPrimitive* primitives,
-                                               const int* light_indices, int light_count,
-                                               const GPUHittablePdf& pdf, float direction_x,
-                                               float direction_y, float direction_z) {
+/**
+ * Compute the average PDF value or sample a direction uniformly across all valid sampleable lights. Sums each light's PDF
+ * and divides by the sampleable light count.
+ */
+__device__ inline float gpu_hittable_pdf_value(const GPUPrimitive* primitives, const int* light_indices, int light_count,
+                                               const GPUHittablePdf& pdf, float direction_x, float direction_y, float direction_z) {
     if (light_count <= 0 || primitives == nullptr || light_indices == nullptr) {
         return 0.0f;
     }
@@ -483,10 +473,11 @@ __device__ inline float gpu_hittable_pdf_value(const GPUPrimitive* primitives,
                                       : 0.0f;
 }
 
-__device__ inline bool gpu_hittable_pdf_generate(const GPUPrimitive* primitives,
-                                                 const int* light_indices, int light_count,
-                                                 const GPUHittablePdf& pdf, unsigned int& seed,
-                                                 float& direction_x, float& direction_y,
+/**
+ * Same as above but picks a light uniformly at random.
+ */
+__device__ inline bool gpu_hittable_pdf_generate(const GPUPrimitive* primitives, const int* light_indices, int light_count,
+                                                 const GPUHittablePdf& pdf, unsigned int& seed, float& direction_x, float& direction_y,
                                                  float& direction_z) {
     if (light_count <= 0 || primitives == nullptr || light_indices == nullptr) {
         direction_x = 0.0f;
@@ -527,8 +518,7 @@ __device__ inline bool gpu_hittable_pdf_generate(const GPUPrimitive* primitives,
                 return true;
             }
 
-            return gpu_sphere_light_pdf_generate(
-                primitive, pdf, seed, direction_x, direction_y, direction_z);
+            return gpu_sphere_light_pdf_generate(primitive, pdf, seed, direction_x, direction_y, direction_z);
         }
 
         sampleable_index++;
@@ -540,6 +530,9 @@ __device__ inline bool gpu_hittable_pdf_generate(const GPUPrimitive* primitives,
     return false;
 }
 
+/**
+ * Evaluates the GGX normal distribution term.
+ */
 __device__ inline float gpu_ggx_distribution(const GPUGGXPdf& pdf, float hx, float hy, float hz) {
     float alpha = pdf.roughness * pdf.roughness;
     float alpha2 = alpha * alpha;
@@ -555,6 +548,9 @@ __device__ inline float gpu_ggx_distribution(const GPUGGXPdf& pdf, float hx, flo
     return alpha2 / (3.14159265358979323846f * denominator * denominator);
 }
 
+/**
+ * Evaluates the Smith masking/shadowing term.
+ */
 __device__ inline float gpu_ggx_geometry_smith_g1(const GPUGGXPdf& pdf, float n_dot_v) {
     float alpha = pdf.roughness * pdf.roughness;
     float alpha2 = alpha * alpha;
@@ -564,10 +560,10 @@ __device__ inline float gpu_ggx_geometry_smith_g1(const GPUGGXPdf& pdf, float n_
     return (2.0f * n_dot_v) / fmaxf(denominator, 1e-8f);
 }
 
-// GPU equivalent of sample_ggx_vndf().
-
-__device__ inline GPUVec3 gpu_sample_ggx_vndf(const GPUVec3& view_local, float roughness, float r1,
-                                              float r2) {
+/**
+ * Samples a visible GGX microfacet normal in local space.
+ */
+__device__ inline GPUVec3 gpu_sample_ggx_vndf(const GPUVec3& view_local, float roughness, float r1, float r2) {
     float alpha = roughness * roughness;
 
     // Stretch the view direction.
@@ -602,9 +598,10 @@ __device__ inline GPUVec3 gpu_sample_ggx_vndf(const GPUVec3& view_local, float r
     return gpu_unit_vector(GPUVec3{alpha * normal.x, alpha * normal.y, fmaxf(0.0f, normal.z)});
 }
 
-// GPU equivalent of GGXPdf::value().
-__device__ inline float gpu_ggx_pdf_value(const GPUGGXPdf& pdf, float direction_x,
-                                          float direction_y, float direction_z) {
+/**
+ * Evaluates the GGX VNDF sampling PDF for outgoing direction.
+ */
+__device__ inline float gpu_ggx_pdf_value(const GPUGGXPdf& pdf, float direction_x, float direction_y, float direction_z) {
     GPUVec3 direction{direction_x, direction_y, direction_z};
 
     float direction_length = gpu_length(direction);
@@ -615,8 +612,7 @@ __device__ inline float gpu_ggx_pdf_value(const GPUGGXPdf& pdf, float direction_
 
     GPUVec3 l = direction / direction_length;
 
-    float n_dot_v =
-        pdf.normal_x * pdf.view_x + pdf.normal_y * pdf.view_y + pdf.normal_z * pdf.view_z;
+    float n_dot_v = pdf.normal_x * pdf.view_x + pdf.normal_y * pdf.view_y + pdf.normal_z * pdf.view_z;
 
     float n_dot_l = pdf.normal_x * l.x + pdf.normal_y * l.y + pdf.normal_z * l.z;
 
@@ -641,9 +637,10 @@ __device__ inline float gpu_ggx_pdf_value(const GPUGGXPdf& pdf, float direction_
     return D * G1 / (4.0f * n_dot_v);
 }
 
-// GPU equivalent of GGXPdf::generate().
-__device__ inline void gpu_ggx_pdf_generate(const GPUGGXPdf& pdf, unsigned int& seed,
-                                            float& direction_x, float& direction_y,
+/**
+ * Generates a reflected ray direction by sampling a visible GGX microfacet nromal and reflecting across it.
+ */
+__device__ inline void gpu_ggx_pdf_generate(const GPUGGXPdf& pdf, unsigned int& seed, float& direction_x, float& direction_y,
                                             float& direction_z) {
     GPUVec3 normal{pdf.normal_x, pdf.normal_y, pdf.normal_z};
 
@@ -657,8 +654,7 @@ __device__ inline void gpu_ggx_pdf_generate(const GPUGGXPdf& pdf, unsigned int& 
     GPUVec3 view_local{gpu_dot(view, tangent), gpu_dot(view, bitangent), gpu_dot(view, normal)};
 
     // Sample a visible microfacet normal.
-    GPUVec3 h_local = gpu_sample_ggx_vndf(
-        view_local, pdf.roughness, gpu_random_float(seed), gpu_random_float(seed));
+    GPUVec3 h_local = gpu_sample_ggx_vndf(view_local, pdf.roughness, gpu_random_float(seed), gpu_random_float(seed));
 
     // Transform the sampled normal into world coordinates.
     GPUVec3 h = gpu_unit_vector(tangent * h_local.x + bitangent * h_local.y + normal * h_local.z);

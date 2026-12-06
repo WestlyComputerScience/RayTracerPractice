@@ -28,10 +28,11 @@ struct GPUTraversalResult {
 
 constexpr int GPU_BVH_STACK_SIZE = 64;
 
-// Intersects a ray with a GPU quad.
-__device__ bool gpu_quad_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min,
-                             float ray_t_max, float& hit_t, float& hit_x, float& hit_y,
-                             float& hit_z) {
+/**
+ * Intersects a ray with a GPU quad.
+ */
+__device__ bool gpu_quad_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max, float& hit_t,
+                             float& hit_x, float& hit_y, float& hit_z) {
     const float qx = primitive.parameters[0];
     const float qy = primitive.parameters[1];
     const float qz = primitive.parameters[2];
@@ -109,10 +110,12 @@ __device__ bool gpu_quad_hit(const GPUPrimitive& primitive, const GPURay& ray, f
     return true;
 }
 
-// Intersects a ray with a GPU sphere.
-__device__ bool gpu_sphere_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min,
-                               float ray_t_max, float& hit_t, float& hit_x, float& hit_y,
-                               float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
+/**
+ * Intersects a ray with a GPU sphere.
+ */
+__device__ bool gpu_sphere_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max,
+                               float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y,
+                               float& normal_z) {
     const float center_x = primitive.parameters[0] + ray.time * primitive.parameters[4];
     const float center_y = primitive.parameters[1] + ray.time * primitive.parameters[5];
     const float center_z = primitive.parameters[2] + ray.time * primitive.parameters[6];
@@ -127,8 +130,7 @@ __device__ bool gpu_sphere_hit(const GPUPrimitive& primitive, const GPURay& ray,
     const float oc_y = center_y - ray.origin_y;
     const float oc_z = center_z - ray.origin_z;
 
-    const float a = ray.direction_x * ray.direction_x + ray.direction_y * ray.direction_y +
-                    ray.direction_z * ray.direction_z;
+    const float a = ray.direction_x * ray.direction_x + ray.direction_y * ray.direction_y + ray.direction_z * ray.direction_z;
 
     if (a <= 0.0f) {
         return false;
@@ -171,8 +173,7 @@ __device__ bool gpu_sphere_hit(const GPUPrimitive& primitive, const GPURay& ray,
     float nz = (pz - center_z) / radius;
 
     // Match HitRecord::set_face_normal().
-    const float direction_dot_normal =
-        ray.direction_x * nx + ray.direction_y * ny + ray.direction_z * nz;
+    const float direction_dot_normal = ray.direction_x * nx + ray.direction_y * ny + ray.direction_z * nz;
 
     if (direction_dot_normal >= 0.0f) {
         nx = -nx;
@@ -193,11 +194,12 @@ __device__ bool gpu_sphere_hit(const GPUPrimitive& primitive, const GPURay& ray,
     return true;
 }
 
-// Intersects a ray with a triangle using the PBRT-style
-// shear transformation used by the CPU Triangle implementation.
-__device__ bool gpu_triangle_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min,
-                                 float ray_t_max, float& hit_t, float& hit_x, float& hit_y,
-                                 float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
+/**
+ * Intersects a ray with a triangle using the PBRT-style shear transformation used by the CPU Triangle implementation.
+ */
+__device__ bool gpu_triangle_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max,
+                                 float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y,
+                                 float& normal_z) {
     // Load the triangle vertices.
     const float v1_x = primitive.parameters[0];
     const float v1_y = primitive.parameters[1];
@@ -345,7 +347,6 @@ __device__ bool gpu_triangle_hit(const GPUPrimitive& primitive, const GPURay& ra
     ny *= inverse_normal_length;
     nz *= inverse_normal_length;
 
-    // Match HitRecord::set_face_normal().
     const float direction_dot_normal =
         ray.direction_x * nx + ray.direction_y * ny + ray.direction_z * nz;
 
@@ -368,12 +369,12 @@ __device__ bool gpu_triangle_hit(const GPUPrimitive& primitive, const GPURay& ra
     return true;
 }
 
-// Tests a candidate Cone intersection root, including clipping
-// and the oriented surface normal.
-__device__ bool gpu_cone_test_root(const GPUPrimitive& primitive, const GPURay& ray,
-                                   float ray_t_min, float ray_t_max, float t, float& hit_t,
-                                   float& hit_x, float& hit_y, float& hit_z, float& normal_x,
-                                   float& normal_y, float& normal_z) {
+/**
+ * Tests a candidate Cone intersection root, including clipping and the oriented surface normal.
+ */
+__device__ bool gpu_cone_test_root(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max, float t,
+                                   float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y,
+                                   float& normal_z) {
     // Match CPU Interval::surrounds(): exclude both endpoints.
     if (t <= ray_t_min || t >= ray_t_max) {
         return false;
@@ -432,8 +433,7 @@ __device__ bool gpu_cone_test_root(const GPUPrimitive& primitive, const GPURay& 
     }
 
     // Match HitRecord::set_face_normal().
-    const float direction_dot_normal =
-        ray.direction_x * nx + ray.direction_y * ny + ray.direction_z * nz;
+    const float direction_dot_normal = ray.direction_x * nx + ray.direction_y * ny + ray.direction_z * nz;
 
     if (direction_dot_normal >= 0.0f) {
         nx = -nx;
@@ -454,10 +454,11 @@ __device__ bool gpu_cone_test_root(const GPUPrimitive& primitive, const GPURay& 
     return true;
 }
 
-// Intersects a ray with a GPU Cone.
-__device__ bool gpu_cone_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min,
-                             float ray_t_max, float& hit_t, float& hit_x, float& hit_y,
-                             float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
+/**
+ * Intersects a ray with a GPU Cone.
+ */
+__device__ bool gpu_cone_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max, float& hit_t,
+                             float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
     const float center_x = primitive.parameters[0];
     const float center_y = primitive.parameters[1];
     const float center_z = primitive.parameters[2];
@@ -493,18 +494,7 @@ __device__ bool gpu_cone_hit(const GPUPrimitive& primitive, const GPURay& ray, f
 
         const float t = -c / b;
 
-        return gpu_cone_test_root(primitive,
-                                  ray,
-                                  ray_t_min,
-                                  ray_t_max,
-                                  t,
-                                  hit_t,
-                                  hit_x,
-                                  hit_y,
-                                  hit_z,
-                                  normal_x,
-                                  normal_y,
-                                  normal_z);
+        return gpu_cone_test_root(primitive, ray, ray_t_min, ray_t_max, t, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     const float discriminant = b * b - 4.0f * a * c;
@@ -518,18 +508,7 @@ __device__ bool gpu_cone_hit(const GPUPrimitive& primitive, const GPURay& ray, f
     // Try the nearer root first.
     const float first_root = (-b - sqrt_discriminant) / (2.0f * a);
 
-    if (gpu_cone_test_root(primitive,
-                           ray,
-                           ray_t_min,
-                           ray_t_max,
-                           first_root,
-                           hit_t,
-                           hit_x,
-                           hit_y,
-                           hit_z,
-                           normal_x,
-                           normal_y,
-                           normal_z)) {
+    if (gpu_cone_test_root(primitive, ray, ray_t_min, ray_t_max, first_root, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z)) {
         return true;
     }
 
@@ -537,23 +516,15 @@ __device__ bool gpu_cone_hit(const GPUPrimitive& primitive, const GPURay& ray, f
     // Try the farther root.
     const float second_root = (-b + sqrt_discriminant) / (2.0f * a);
 
-    return gpu_cone_test_root(primitive,
-                              ray,
-                              ray_t_min,
-                              ray_t_max,
-                              second_root,
-                              hit_t,
-                              hit_x,
-                              hit_y,
-                              hit_z,
-                              normal_x,
-                              normal_y,
-                              normal_z);
+    return gpu_cone_test_root(primitive, ray, ray_t_min, ray_t_max, second_root, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
 }
 
-__device__ bool gpu_quadric_test_root(const GPUPrimitive& primitive, const GPURay& ray,
-                                      float ray_t_min, float ray_t_max, float t, float& hit_t,
-                                      float& hit_x, float& hit_y, float& hit_z, float& normal_x,
+/**
+ * Intersects rays clipped Cylinder, Hyperboloid, and HyperBolicParaboloid primitives.
+ */
+
+__device__ bool gpu_quadric_test_root(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max,
+                                      float t, float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x,
                                       float& normal_y, float& normal_z) {
     if (t <= ray_t_min || t >= ray_t_max) {
         return false;
@@ -631,9 +602,7 @@ __device__ bool gpu_quadric_test_root(const GPUPrimitive& primitive, const GPURa
     ny *= inverse_length;
     nz *= inverse_length;
 
-    // Match CPU HitRecord::set_face_normal().
-    const float direction_dot_normal =
-        ray.direction_x * nx + ray.direction_y * ny + ray.direction_z * nz;
+    const float direction_dot_normal = ray.direction_x * nx + ray.direction_y * ny + ray.direction_z * nz;
 
     if (direction_dot_normal >= 0.0f) {
         nx = -nx;
@@ -654,9 +623,9 @@ __device__ bool gpu_quadric_test_root(const GPUPrimitive& primitive, const GPURa
     return true;
 }
 
-__device__ bool gpu_quadric_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min,
-                                float ray_t_max, float& hit_t, float& hit_x, float& hit_y,
-                                float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
+__device__ bool gpu_quadric_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max,
+                                float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y,
+                                float& normal_z) {
     const float center_x = primitive.parameters[0];
     const float center_y = primitive.parameters[1];
     const float center_z = primitive.parameters[2];
@@ -689,8 +658,7 @@ __device__ bool gpu_quadric_hit(const GPUPrimitive& primitive, const GPURay& ray
 
         b = 2.0f * (ox * dx + oz * dz - flare_squared * oy * dy);
 
-        c = ox * ox + oz * oz - flare_squared * oy * oy -
-            primitive.parameters[3] * primitive.parameters[3];
+        c = ox * ox + oz * oz - flare_squared * oy * oy - primitive.parameters[3] * primitive.parameters[3];
     } else if (primitive.type == GPUPrimitiveType::HyperbolicParaboloid) {
         a = dx * dx - dz * dz;
 
@@ -709,18 +677,7 @@ __device__ bool gpu_quadric_hit(const GPUPrimitive& primitive, const GPURay& ray
 
         const float t = -c / b;
 
-        return gpu_quadric_test_root(primitive,
-                                     ray,
-                                     ray_t_min,
-                                     ray_t_max,
-                                     t,
-                                     hit_t,
-                                     hit_x,
-                                     hit_y,
-                                     hit_z,
-                                     normal_x,
-                                     normal_y,
-                                     normal_z);
+        return gpu_quadric_test_root(primitive, ray, ray_t_min, ray_t_max, t, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     const float discriminant = b * b - 4.0f * a * c;
@@ -733,51 +690,35 @@ __device__ bool gpu_quadric_hit(const GPUPrimitive& primitive, const GPURay& ray
 
     const float first_root = (-b - sqrt_discriminant) / (2.0f * a);
 
-    if (gpu_quadric_test_root(primitive,
-                              ray,
-                              ray_t_min,
-                              ray_t_max,
-                              first_root,
-                              hit_t,
-                              hit_x,
-                              hit_y,
-                              hit_z,
-                              normal_x,
-                              normal_y,
-                              normal_z)) {
+    if (gpu_quadric_test_root(primitive, ray, ray_t_min, ray_t_max, first_root, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z)) {
         return true;
     }
 
     const float second_root = (-b + sqrt_discriminant) / (2.0f * a);
 
-    return gpu_quadric_test_root(primitive,
-                                 ray,
-                                 ray_t_min,
-                                 ray_t_max,
-                                 second_root,
-                                 hit_t,
-                                 hit_x,
-                                 hit_y,
-                                 hit_z,
-                                 normal_x,
-                                 normal_y,
-                                 normal_z);
+    return gpu_quadric_test_root(primitive, ray, ray_t_min, ray_t_max, second_root, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
 }
 
-// Stores the real roots of a polynomial of degree at most four.
+/**
+ * Stores the real roots of a polynomial of degree at most four.
+ */
 struct GPUQuarticRoots {
     double values[4];
     int count;
 };
 
-// Appends a root without exceeding the fixed array capacity.
+/**
+ * Appends a root without exceeding the fixed array capacity.
+ */
 __device__ void gpu_quartic_push_root(GPUQuarticRoots& roots, double root) {
     if (roots.count < 4) {
         roots.values[roots.count++] = root;
     }
 }
 
-// Solves a linear polynomial: ax + b = 0.
+/**
+ * Solves a linear polynomial: ax + b = 0.
+ */
 __device__ int gpu_solve_linear(double a, double b, GPUQuarticRoots& roots) {
     if (fabs(a) < 1e-12) {
         return roots.count;
@@ -788,7 +729,9 @@ __device__ int gpu_solve_linear(double a, double b, GPUQuarticRoots& roots) {
     return roots.count;
 }
 
-// Solves a quadratic polynomial: ax^2 + bx + c = 0.
+/**
+ * Solves a quadratic polynomial: ax^2 + bx + c = 0.
+ */
 __device__ int gpu_solve_quadratic(double a, double b, double c, GPUQuarticRoots& roots) {
     if (fabs(a) < 1e-12) {
         return gpu_solve_linear(b, c, roots);
@@ -816,7 +759,9 @@ __device__ int gpu_solve_quadratic(double a, double b, double c, GPUQuarticRoots
     return roots.count;
 }
 
-// Solves a cubic polynomial: ax^3 + bx^2 + cx + d = 0.
+/**
+ * Solves a cubic polynomial: ax^3 + bx^2 + cx + d = 0.
+ */
 __device__ int gpu_solve_cubic(double a, double b, double c, double d, GPUQuarticRoots& roots) {
     if (fabs(a) < 1e-12) {
         return gpu_solve_quadratic(b, c, d, roots);
@@ -871,10 +816,10 @@ __device__ int gpu_solve_cubic(double a, double b, double c, double d, GPUQuarti
     return roots.count;
 }
 
-// Solves a quartic polynomial:
-// ax^4 + bx^3 + cx^2 + dx + e = 0.
-__device__ int gpu_solve_polynomial_degree_4(double a, double b, double c, double d, double e,
-                                             GPUQuarticRoots& roots) {
+/**
+ * Solves a quartic polynomial: ax^4 + bx^3 + cx^2 + dx + e = 0.
+ */
+__device__ int gpu_solve_polynomial_degree_4(double a, double b, double c, double d, double e, GPUQuarticRoots& roots) {
     // Match CPU degree reduction.
     if (fabs(a) < 1e-12) {
         if (fabs(b) < 1e-12) {
@@ -1006,9 +951,10 @@ __device__ int gpu_solve_polynomial_degree_4(double a, double b, double c, doubl
     return roots.count;
 }
 
-__device__ bool gpu_torus_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min,
-                              float ray_t_max, float& hit_t, float& hit_x, float& hit_y,
-                              float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
+/**
+ * Intersects a ray with a Torus.
+ */
+__device__ bool gpu_torus_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max, float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
     const double center_x = primitive.parameters[0];
     const double center_y = primitive.parameters[1];
     const double center_z = primitive.parameters[2];
@@ -1042,8 +988,7 @@ __device__ bool gpu_torus_hit(const GPUPrimitive& primitive, const GPURay& ray, 
 
     const double b = 4.0 * sum_d_sq * oc_dot_d;
 
-    const double c = 2.0 * sum_d_sq * m + 4.0 * oc_dot_d * oc_dot_d -
-                     4.0 * major_radius * major_radius * sum_d_xz_sq;
+    const double c = 2.0 * sum_d_sq * m + 4.0 * oc_dot_d * oc_dot_d - 4.0 * major_radius * major_radius * sum_d_xz_sq;
 
     const double d = 4.0 * oc_dot_d * m - 8.0 * major_radius * major_radius * oc_dot_d_xz;
 
@@ -1145,10 +1090,10 @@ __device__ bool gpu_torus_hit(const GPUPrimitive& primitive, const GPURay& ray, 
     return false;
 }
 
-__device__ bool gpu_bohemian_dome_hit(const GPUPrimitive& primitive, const GPURay& ray,
-                                      float ray_t_min, float ray_t_max, float& hit_t, float& hit_x,
-                                      float& hit_y, float& hit_z, float& normal_x, float& normal_y,
-                                      float& normal_z) {
+/**
+ * Intersects a ray with a bohemian dome.
+ */
+__device__ bool gpu_bohemian_dome_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max, float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
     const double center_x = primitive.parameters[0];
     const double center_y = primitive.parameters[1];
     const double center_z = primitive.parameters[2];
@@ -1174,16 +1119,13 @@ __device__ bool gpu_bohemian_dome_hit(const GPUPrimitive& primitive, const GPURa
     const double closest_x = ox + center_t * dx;
     const double closest_y = oy + center_t * dy;
     const double closest_z = oz + center_t * dz;
-    const double line_distance_squared =
-        closest_x * closest_x + closest_y * closest_y + closest_z * closest_z;
+    const double line_distance_squared = closest_x * closest_x + closest_y * closest_y + closest_z * closest_z;
     const double line_tolerance_squared = 1e-20 * fmax(1.0, ox * ox + oy * oy + oz * oz);
 
     if (line_distance_squared <= line_tolerance_squared) {
-        const double quartic_term =
-            direction_length_squared * direction_length_squared - 4.0 * dx * dx * dz * dz;
+        const double quartic_term = direction_length_squared * direction_length_squared - 4.0 * dx * dx * dz * dz;
 
-        if (dy == 0.0 &&
-            fabs(quartic_term) <= 1e-14 * direction_length_squared * direction_length_squared) {
+        if (dy == 0.0 && fabs(quartic_term) <= 1e-14 * direction_length_squared * direction_length_squared) {
             return false;
         }
 
@@ -1219,8 +1161,7 @@ __device__ bool gpu_bohemian_dome_hit(const GPUPrimitive& primitive, const GPURa
             const double z = pz - center_z;
             const double clipping_tolerance = radius * 1.001;
 
-            if (fabs(x) > clipping_tolerance || fabs(z) > clipping_tolerance ||
-                fabs(y) > 2.0 * clipping_tolerance) {
+            if (fabs(x) > clipping_tolerance || fabs(z) > clipping_tolerance || fabs(y) > 2.0 * clipping_tolerance) {
                 continue;
             }
 
@@ -1308,8 +1249,7 @@ __device__ bool gpu_bohemian_dome_hit(const GPUPrimitive& primitive, const GPURa
         const double t = roots.values[i];
 
         // Match CPU Quartic::hit() and Interval::surrounds().
-        if (t <= 0.0001 || t <= static_cast<double>(ray_t_min) ||
-            t >= static_cast<double>(ray_t_max)) {
+        if (t <= 0.0001 || t <= static_cast<double>(ray_t_min) || t >= static_cast<double>(ray_t_max)) {
             continue;
         }
 
@@ -1326,8 +1266,7 @@ __device__ bool gpu_bohemian_dome_hit(const GPUPrimitive& primitive, const GPURa
         // Match BohemianDome::clipping_check().
         const double clipping_tolerance = radius * 1.001;
 
-        if (fabs(x) > clipping_tolerance || fabs(z) > clipping_tolerance ||
-            fabs(y) > 2.0 * clipping_tolerance) {
+        if (fabs(x) > clipping_tolerance || fabs(z) > clipping_tolerance || fabs(y) > 2.0 * clipping_tolerance) {
             continue;
         }
 
@@ -1378,10 +1317,11 @@ __device__ bool gpu_bohemian_dome_hit(const GPUPrimitive& primitive, const GPURa
 
     return false;
 }
-__device__ bool gpu_chair_surface_hit(const GPUPrimitive& primitive, const GPURay& ray,
-                                      float ray_t_min, float ray_t_max, float& hit_t, float& hit_x,
-                                      float& hit_y, float& hit_z, float& normal_x, float& normal_y,
-                                      float& normal_z) {
+
+/**
+ * Intersects a ray with a chair surface.
+ */
+__device__ bool gpu_chair_surface_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max, float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
     const double center_x = primitive.parameters[0];
     const double center_y = primitive.parameters[1];
     const double center_z = primitive.parameters[2];
@@ -1554,10 +1494,10 @@ __device__ bool gpu_chair_surface_hit(const GPUPrimitive& primitive, const GPURa
     return false;
 }
 
-__device__ bool gpu_kummer_surface_hit(const GPUPrimitive& primitive, const GPURay& ray,
-                                       float ray_t_min, float ray_t_max, float& hit_t, float& hit_x,
-                                       float& hit_y, float& hit_z, float& normal_x, float& normal_y,
-                                       float& normal_z) {
+/**
+ * Intersects a ray with a kummer surface.
+ */
+__device__ bool gpu_kummer_surface_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max, float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
     const double center_x = primitive.parameters[0];
     const double center_y = primitive.parameters[1];
     const double center_z = primitive.parameters[2];
@@ -1593,8 +1533,7 @@ __device__ bool gpu_kummer_surface_hit(const GPUPrimitive& primitive, const GPUR
 
     const double C3 = 2.0 * (oxdx * (dy2 + dz2) + oydy * (dx2 + dz2) + ozdz * (dx2 + dy2));
 
-    const double C2 = ox2 * (dy2 + dz2) + oy2 * (dx2 + dz2) + oz2 * (dx2 + dy2) +
-                      4.0 * (oxdx * oydy + oydy * ozdz + ozdz * oxdx);
+    const double C2 = ox2 * (dy2 + dz2) + oy2 * (dx2 + dz2) + oz2 * (dx2 + dy2) + 4.0 * (oxdx * oydy + oydy * ozdz + ozdz * oxdx);
 
     const double C1 = 2.0 * (oxdx * (oy2 + oz2) + oydy * (ox2 + oz2) + ozdz * (ox2 + oy2));
 
@@ -1687,10 +1626,10 @@ __device__ bool gpu_kummer_surface_hit(const GPUPrimitive& primitive, const GPUR
     return false;
 }
 
-__device__ bool gpu_roman_surface_hit(const GPUPrimitive& primitive, const GPURay& ray,
-                                      float ray_t_min, float ray_t_max, float& hit_t, float& hit_x,
-                                      float& hit_y, float& hit_z, float& normal_x, float& normal_y,
-                                      float& normal_z) {
+/**
+ * Intersects a ray with a roman surface.
+ */
+__device__ bool gpu_roman_surface_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max, float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
     const double center_x = primitive.parameters[0];
     const double center_y = primitive.parameters[1];
     const double center_z = primitive.parameters[2];
@@ -1716,8 +1655,7 @@ __device__ bool gpu_roman_surface_hit(const GPUPrimitive& primitive, const GPURa
     const double closest_x = ox + center_t * dx;
     const double closest_y = oy + center_t * dy;
     const double closest_z = oz + center_t * dz;
-    const double line_distance_squared =
-        closest_x * closest_x + closest_y * closest_y + closest_z * closest_z;
+    const double line_distance_squared = closest_x * closest_x + closest_y * closest_y + closest_z * closest_z;
     const double line_tolerance_squared = 1e-20 * fmax(1.0, ox * ox + oy * oy + oz * oz);
 
     if (line_distance_squared <= line_tolerance_squared) {
@@ -1803,8 +1741,7 @@ __device__ bool gpu_roman_surface_hit(const GPUPrimitive& primitive, const GPURa
 
     const double c3 = 2.0 * (ox * dx * (dy2 + dz2) + oy * dy * (dx2 + dz2) + oz * dz * (dx2 + dy2));
 
-    const double c2 = ox2 * (dy2 + dz2) + oy2 * (dx2 + dz2) + oz2 * (dx2 + dy2) +
-                      4.0 * (ox * dx * oy * dy + oy * dy * oz * dz + oz * dz * ox * dx);
+    const double c2 = ox2 * (dy2 + dz2) + oy2 * (dx2 + dz2) + oz2 * (dx2 + dy2) + 4.0 * (ox * dx * oy * dy + oy * dy * oz * dz + oz * dz * ox * dx);
 
     const double c1 = 2.0 * (ox * dx * (oy2 + oz2) + oy * dy * (ox2 + oz2) + oz * dz * (ox2 + oy2));
 
@@ -1842,11 +1779,7 @@ __device__ bool gpu_roman_surface_hit(const GPUPrimitive& primitive, const GPURa
 
         const double tolerance = 1e-10;
 
-        const bool perfect_fourth_power = fabs(C - expected_C) <= tolerance * fmax(1.0, fabs(C)) &&
-
-                                          fabs(D - expected_D) <= tolerance * fmax(1.0, fabs(D)) &&
-
-                                          fabs(E - expected_E) <= tolerance * fmax(1.0, fabs(E));
+        const bool perfect_fourth_power = fabs(C - expected_C) <= tolerance * fmax(1.0, fabs(C)) && fabs(D - expected_D) <= tolerance * fmax(1.0, fabs(D)) && fabs(E - expected_E) <= tolerance * fmax(1.0, fabs(E));
 
         if (perfect_fourth_power) {
             gpu_quartic_push_root(roots, -h);
@@ -1933,10 +1866,10 @@ __device__ bool gpu_roman_surface_hit(const GPUPrimitive& primitive, const GPURa
     return false;
 }
 
-__device__ bool gpu_goursat_surface_hit(const GPUPrimitive& primitive, const GPURay& ray,
-                                        float ray_t_min, float ray_t_max, float& hit_t,
-                                        float& hit_x, float& hit_y, float& hit_z, float& normal_x,
-                                        float& normal_y, float& normal_z) {
+/**
+ * Intersects a ray with a goursat surface.
+ */
+__device__ bool gpu_goursat_surface_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max, float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
     const double center_x = primitive.parameters[0];
     const double center_y = primitive.parameters[1];
     const double center_z = primitive.parameters[2];
@@ -2064,10 +1997,10 @@ __device__ bool gpu_goursat_surface_hit(const GPUPrimitive& primitive, const GPU
     return false;
 }
 
-__device__ bool gpu_tangle_cube_hit(const GPUPrimitive& primitive, const GPURay& ray,
-                                    float ray_t_min, float ray_t_max, float& hit_t, float& hit_x,
-                                    float& hit_y, float& hit_z, float& normal_x, float& normal_y,
-                                    float& normal_z) {
+/**
+ * Intersects a ray with a tangle cube.
+ */
+__device__ bool gpu_tangle_cube_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max, float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
     const double center_x = primitive.parameters[0];
     const double center_y = primitive.parameters[1];
     const double center_z = primitive.parameters[2];
@@ -2111,8 +2044,7 @@ __device__ bool gpu_tangle_cube_hit(const GPUPrimitive& primitive, const GPURay&
 
     const double d = 4.0 * (ox3 * dx + oy3 * dy + oz3 * dz) - 10.0 * (ox * dx + oy * dy + oz * dz);
 
-    const double e =
-        (ox2 * ox2 - 5.0 * ox2) + (oy2 * oy2 - 5.0 * oy2) + (oz2 * oz2 - 5.0 * oz2) + 11.8;
+    const double e = (ox2 * ox2 - 5.0 * ox2) + (oy2 * oy2 - 5.0 * oy2) + (oz2 * oz2 - 5.0 * oz2) + 11.8;
 
     GPUQuarticRoots roots{};
 
@@ -2184,13 +2116,12 @@ __device__ bool gpu_tangle_cube_hit(const GPUPrimitive& primitive, const GPURay&
     return false;
 }
 
-__device__ inline bool gpu_primitive_hit(const GPUPrimitive& primitive, const GPURay& ray,
-                                         float ray_t_min, float ray_t_max, float& hit_t,
-                                         float& hit_x, float& hit_y, float& hit_z, float& normal_x,
-                                         float& normal_y, float& normal_z) {
+/**
+ * Dispatches local-space ray intersection tests across all GPU primitives variants and outputs hit distance, hit position, and surface normal.
+ */
+__device__ inline bool gpu_primitive_hit(const GPUPrimitive& primitive, const GPURay& ray, float ray_t_min, float ray_t_max, float& hit_t, float& hit_x, float& hit_y, float& hit_z, float& normal_x, float& normal_y, float& normal_z) {
     if (primitive.type == GPUPrimitiveType::Quad) {
-        const bool hit =
-            gpu_quad_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z);
+        const bool hit = gpu_quad_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z);
 
         if (hit) {
             normal_x = primitive.parameters[9];
@@ -2202,168 +2133,56 @@ __device__ inline bool gpu_primitive_hit(const GPUPrimitive& primitive, const GP
     }
 
     if (primitive.type == GPUPrimitiveType::Triangle) {
-        return gpu_triangle_hit(primitive,
-                                ray,
-                                ray_t_min,
-                                ray_t_max,
-                                hit_t,
-                                hit_x,
-                                hit_y,
-                                hit_z,
-                                normal_x,
-                                normal_y,
-                                normal_z);
+        return gpu_triangle_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     if (primitive.type == GPUPrimitiveType::Sphere) {
-        return gpu_sphere_hit(primitive,
-                              ray,
-                              ray_t_min,
-                              ray_t_max,
-                              hit_t,
-                              hit_x,
-                              hit_y,
-                              hit_z,
-                              normal_x,
-                              normal_y,
-                              normal_z);
+        return gpu_sphere_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     if (primitive.type == GPUPrimitiveType::Cone) {
-        return gpu_cone_hit(primitive,
-                            ray,
-                            ray_t_min,
-                            ray_t_max,
-                            hit_t,
-                            hit_x,
-                            hit_y,
-                            hit_z,
-                            normal_x,
-                            normal_y,
-                            normal_z);
+        return gpu_cone_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
-    if (primitive.type == GPUPrimitiveType::Cylinder ||
-        primitive.type == GPUPrimitiveType::Hyperboloid ||
-        primitive.type == GPUPrimitiveType::HyperbolicParaboloid) {
-        return gpu_quadric_hit(primitive,
-                               ray,
-                               ray_t_min,
-                               ray_t_max,
-                               hit_t,
-                               hit_x,
-                               hit_y,
-                               hit_z,
-                               normal_x,
-                               normal_y,
-                               normal_z);
+    if (primitive.type == GPUPrimitiveType::Cylinder || primitive.type == GPUPrimitiveType::Hyperboloid || primitive.type == GPUPrimitiveType::HyperbolicParaboloid) {
+        return gpu_quadric_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     if (primitive.type == GPUPrimitiveType::Torus) {
-        return gpu_torus_hit(primitive,
-                             ray,
-                             ray_t_min,
-                             ray_t_max,
-                             hit_t,
-                             hit_x,
-                             hit_y,
-                             hit_z,
-                             normal_x,
-                             normal_y,
-                             normal_z);
+        return gpu_torus_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     if (primitive.type == GPUPrimitiveType::BohemianDome) {
-        return gpu_bohemian_dome_hit(primitive,
-                                     ray,
-                                     ray_t_min,
-                                     ray_t_max,
-                                     hit_t,
-                                     hit_x,
-                                     hit_y,
-                                     hit_z,
-                                     normal_x,
-                                     normal_y,
-                                     normal_z);
+        return gpu_bohemian_dome_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     if (primitive.type == GPUPrimitiveType::ChairSurface) {
-        return gpu_chair_surface_hit(primitive,
-                                     ray,
-                                     ray_t_min,
-                                     ray_t_max,
-                                     hit_t,
-                                     hit_x,
-                                     hit_y,
-                                     hit_z,
-                                     normal_x,
-                                     normal_y,
-                                     normal_z);
+        return gpu_chair_surface_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     if (primitive.type == GPUPrimitiveType::KummerSurface) {
-        return gpu_kummer_surface_hit(primitive,
-                                      ray,
-                                      ray_t_min,
-                                      ray_t_max,
-                                      hit_t,
-                                      hit_x,
-                                      hit_y,
-                                      hit_z,
-                                      normal_x,
-                                      normal_y,
-                                      normal_z);
+        return gpu_kummer_surface_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     if (primitive.type == GPUPrimitiveType::RomanSurface) {
-        return gpu_roman_surface_hit(primitive,
-                                     ray,
-                                     ray_t_min,
-                                     ray_t_max,
-                                     hit_t,
-                                     hit_x,
-                                     hit_y,
-                                     hit_z,
-                                     normal_x,
-                                     normal_y,
-                                     normal_z);
+        return gpu_roman_surface_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     if (primitive.type == GPUPrimitiveType::GoursatSurface) {
-        return gpu_goursat_surface_hit(primitive,
-                                       ray,
-                                       ray_t_min,
-                                       ray_t_max,
-                                       hit_t,
-                                       hit_x,
-                                       hit_y,
-                                       hit_z,
-                                       normal_x,
-                                       normal_y,
-                                       normal_z);
+        return gpu_goursat_surface_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     if (primitive.type == GPUPrimitiveType::TangleCube) {
-        return gpu_tangle_cube_hit(primitive,
-                                   ray,
-                                   ray_t_min,
-                                   ray_t_max,
-                                   hit_t,
-                                   hit_x,
-                                   hit_y,
-                                   hit_z,
-                                   normal_x,
-                                   normal_y,
-                                   normal_z);
+        return gpu_tangle_cube_hit(primitive, ray, ray_t_min, ray_t_max, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z);
     }
 
     return false;
 }
 
-// Traverses the flattened GPU BVH and finds the closest primitive hit
-__device__ GPUTraversalResult gpu_bvh_hit(const GPUBvhNode* nodes, const GPUPrimitive* primitives,
-                                          int node_count, int primitive_count, const GPURay& ray,
-                                          float ray_t_min, float ray_t_max) {
+/**
+ * Traverses the flattened GPU BVH and finds the closest primitive hit.
+ */
+__device__ GPUTraversalResult gpu_bvh_hit(const GPUBvhNode* nodes, const GPUPrimitive* primitives, int node_count, int primitive_count, const GPURay& ray, float ray_t_min, float ray_t_max) {
     GPUTraversalResult result{};
 
     result.t = ray_t_max;
@@ -2416,17 +2235,7 @@ __device__ GPUTraversalResult gpu_bvh_hit(const GPUBvhNode* nodes, const GPUPrim
                 float hit_normal_y;
                 float hit_normal_z;
 
-                const bool primitive_hit = gpu_primitive_hit(primitive,
-                                                             primitive_ray,
-                                                             ray_t_min,
-                                                             result.t,
-                                                             hit_t,
-                                                             hit_x,
-                                                             hit_y,
-                                                             hit_z,
-                                                             hit_normal_x,
-                                                             hit_normal_y,
-                                                             hit_normal_z);
+                const bool primitive_hit = gpu_primitive_hit(primitive, primitive_ray, ray_t_min, result.t, hit_t, hit_x, hit_y, hit_z, hit_normal_x, hit_normal_y, hit_normal_z);
 
                 if (primitive_hit) {
                     result.u = 0.0f;
@@ -2450,8 +2259,7 @@ __device__ GPUTraversalResult gpu_bvh_hit(const GPUBvhNode* nodes, const GPUPrim
                         const float cross_uv_x = uy * vz - uz * vy;
                         const float cross_uv_y = uz * vx - ux * vz;
                         const float cross_uv_z = ux * vy - uy * vx;
-                        const float n_squared = cross_uv_x * cross_uv_x + cross_uv_y * cross_uv_y +
-                                                cross_uv_z * cross_uv_z;
+                        const float n_squared = cross_uv_x * cross_uv_x + cross_uv_y * cross_uv_y + cross_uv_z * cross_uv_z;
 
                         if (n_squared > 0.0f) {
                             const float cross_hv_x = hy * vz - hz * vy;
@@ -2461,12 +2269,8 @@ __device__ GPUTraversalResult gpu_bvh_hit(const GPUBvhNode* nodes, const GPUPrim
                             const float cross_uh_y = uz * hx - ux * hz;
                             const float cross_uh_z = ux * hy - uy * hx;
 
-                            result.u = (cross_uv_x * cross_hv_x + cross_uv_y * cross_hv_y +
-                                        cross_uv_z * cross_hv_z) /
-                                       n_squared;
-                            result.v = (cross_uv_x * cross_uh_x + cross_uv_y * cross_uh_y +
-                                        cross_uv_z * cross_uh_z) /
-                                       n_squared;
+                            result.u = (cross_uv_x * cross_hv_x + cross_uv_y * cross_hv_y + cross_uv_z * cross_hv_z) / n_squared;
+                            result.v = (cross_uv_x * cross_uh_x + cross_uv_y * cross_uh_y + cross_uv_z * cross_uh_z) / n_squared;
                         }
                     } else if (primitive.type == GPUPrimitiveType::Triangle) {
                         const float e1_x = primitive.parameters[3] - primitive.parameters[0];
@@ -2491,12 +2295,9 @@ __device__ GPUTraversalResult gpu_bvh_hit(const GPUBvhNode* nodes, const GPUPrim
                             result.v = (d00 * d21 - d01 * d20) / denominator;
                         }
                     } else if (primitive.type == GPUPrimitiveType::Sphere) {
-                        const float center_x =
-                            primitive.parameters[0] + primitive_ray.time * primitive.parameters[4];
-                        const float center_y =
-                            primitive.parameters[1] + primitive_ray.time * primitive.parameters[5];
-                        const float center_z =
-                            primitive.parameters[2] + primitive_ray.time * primitive.parameters[6];
+                        const float center_x = primitive.parameters[0] + primitive_ray.time * primitive.parameters[4];
+                        const float center_y = primitive.parameters[1] + primitive_ray.time * primitive.parameters[5];
+                        const float center_z = primitive.parameters[2] + primitive_ray.time * primitive.parameters[6];
                         const float radius = primitive.parameters[3];
 
                         if (radius != 0.0f) {

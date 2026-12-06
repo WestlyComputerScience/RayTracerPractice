@@ -241,209 +241,156 @@ class Isotropic : public Material {
 };
 
 /**
- * Implementation of a Cook-Torrance PBR material
- * using the GGX microfacet distribution.
+ * Implementation of a Cook-Torrance PBR material using the GGX microfacet distribution.
  */
 class GGXMaterial : public Material {
-private:
-    shared_ptr<Texture> albedo;
-    real roughness;
-    real metalness;
+    private:
+        shared_ptr<Texture> albedo;
+        real roughness;
+        real metalness;
 
-    Color fresnel_schlick(real cos_theta, const Color& f0) const {
-        real t = std::pow(
-            std::clamp(1.0 - cos_theta, 0.0, 1.0),
-            5.0
-        );
+        /**
+         * Compute schlick's fresnel reflectance approx per RGB channel.
+         */
+        Color fresnel_schlick(real cos_theta, const Color& f0) const {
+            real t = std::pow(std::clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 
-        return Color(
-            f0.r() + (1.0 - f0.r()) * t,
-            f0.g() + (1.0 - f0.g()) * t,
-            f0.b() + (1.0 - f0.b()) * t
-        );
-    }
+            return Color(
+                f0.r() + (1.0 - f0.r()) * t,
+                f0.g() + (1.0 - f0.g()) * t,
+                f0.b() + (1.0 - f0.b()) * t
+            );
+        }
 
-    real distribution_ggx(
-        const Vec3& n,
-        const Vec3& h,
-        real roughness
-    ) const {
-        real alpha = roughness * roughness;
-        real alpha2 = alpha * alpha;
+        /**
+         * Evaluates the GGX nromal dist function for microfacet normal h and macro normal n.
+         */
+        real distribution_ggx(const Vec3& n, const Vec3& h real roughness) const {
+            real alpha = roughness * roughness;
+            real alpha2 = alpha * alpha;
 
-        real n_dot_h = std::max(dot(n, h), real(0));
-        real n_dot_h2 = n_dot_h * n_dot_h;
+            real n_dot_h = std::max(dot(n, h), real(0));
+            real n_dot_h2 = n_dot_h * n_dot_h;
 
-        real denom = n_dot_h2 * (alpha2 - 1.0) + 1.0;
+            real denom = n_dot_h2 * (alpha2 - 1.0) + 1.0;
 
-        return alpha2 / (pi * denom * denom);
-    }
+            return alpha2 / (pi * denom * denom);
+        }
 
-    real geometry_smith_g1(
-        real n_dot_v,
-        real roughness
-    ) const {
-        real alpha = roughness * roughness;
-        real alpha2 = alpha * alpha;
+        /**
+         * Computes single-direction smith masking term G for a direction with cosine.
+         */
 
-        real denom = n_dot_v + std::sqrt(
-            alpha2 + (1.0 - alpha2) * n_dot_v * n_dot_v
-        );
+        real geometry_smith_g1(real n_dot_v, real roughness) const {
+            real alpha = roughness * roughness;
+            real alpha2 = alpha * alpha;
 
-        return (2.0 * n_dot_v) / std::max(denom, real(1e-8));
-    }
+            real denom = n_dot_v + std::sqrt(alpha2 + (1.0 - alpha2) * n_dot_v * n_dot_v);
 
-    real geometry_smith(
-        const Vec3& n,
-        const Vec3& v,
-        const Vec3& l,
-        real roughness
-    ) const {
-        real n_dot_v = std::max(dot(n, v), real(0));
-        real n_dot_l = std::max(dot(n, l), real(0));
+            return (2.0 * n_dot_v) / std::max(denom, real(1e-8));
+        }
 
-        return geometry_smith_g1(n_dot_v, roughness) *
-            geometry_smith_g1(n_dot_l, roughness);
-    }
+        real geometry_smith(const Vec3& n, const Vec3& v, const Vec3& l, real roughness) const {
+            real n_dot_v = std::max(dot(n, v), real(0));
+            real n_dot_l = std::max(dot(n, l), real(0));
 
-    /**
-     * PDF of the reflected direction when sampling
-     * halfway vectors using the GGX NDF.
-     */
-    real ggx_pdf(
-        const Vec3& n,
-        const Vec3& v,
-        const Vec3& h,
-        real roughness
-    ) const {
-        real n_dot_v = std::max(dot(n, v), real(0));
-        real n_dot_h = std::max(dot(n, h), real(0));
-        real v_dot_h = dot(v, h);
+            return geometry_smith_g1(n_dot_v, roughness) * geometry_smith_g1(n_dot_l, roughness);
+        }
 
-        if (n_dot_v <= 1e-8 ||
-            n_dot_h <= 0.0 ||
-            v_dot_h <= 1e-8)
-            return 0.0;
+        /**
+         * PDF of the reflected direction when sampling halfway vectors using the GGX NDF.
+         */
+        real ggx_pdf(const Vec3& n, const Vec3& v, const Vec3& h, real roughness) const {
+            real n_dot_v = std::max(dot(n, v), real(0));
+            real n_dot_h = std::max(dot(n, h), real(0));
+            real v_dot_h = dot(v, h);
 
-        real D = distribution_ggx(n, h, roughness);
-        real G1 = geometry_smith_g1(n_dot_v, roughness);
+            if (n_dot_v <= 1e-8 ||
+                n_dot_h <= 0.0 ||
+                v_dot_h <= 1e-8)
+                return 0.0;
 
-        // VNDF halfway-vector PDF transformed to reflected direction.
-        return D * G1 / (4.0 * n_dot_v);
-    }
+            real D = distribution_ggx(n, h, roughness);
+            real G1 = geometry_smith_g1(n_dot_v, roughness);
 
-public:
-    GGXMaterial(
-        const Color& albedo,
-        real roughness,
-        real metalness
-    )
-        : albedo(make_shared<SolidColor>(albedo)),
-          roughness(std::clamp(roughness, real(0.001), real(1.0))),
-          metalness(std::clamp(metalness, real(0.0), real(1.0))) {}
+            // VNDF halfway-vector PDF transformed to reflected direction.
+            return D * G1 / (4.0 * n_dot_v);
+        }
 
-    GGXMaterial(
-        shared_ptr<Texture> tex,
-        real roughness,
-        real metalness
-    )
-        : albedo(tex),
-          roughness(std::clamp(roughness, real(0.001), real(1.0))),
-          metalness(std::clamp(metalness, real(0.0), real(1.0))) {}
+    public:
+        GGXMaterial(const Color& albedo, real roughness, real metalness) : albedo(make_shared<SolidColor>(albedo)), 
+            roughness(std::clamp(roughness, real(0.001), real(1.0))), metalness(std::clamp(metalness, real(0.0), real(1.0))) {}
 
-    const shared_ptr<Texture>& get_albedo_texture() const {
-        return albedo;
-    }
+        GGXMaterial(shared_ptr<Texture> tex, real roughness, real metalness) : albedo(tex), roughness(std::clamp(roughness, real(0.001), 
+            real(1.0))), metalness(std::clamp(metalness, real(0.0), real(1.0))) {}
 
-    real get_roughness() const {
-        return roughness;
-    }
+        const shared_ptr<Texture>& get_albedo_texture() const {
+            return albedo;
+        }
 
-    real get_metalness() const {
-        return metalness;
-    }
-    
-    /**
-     * Samples and evaluates the Cook-Torrance GGX
-     * specular BRDF.
-     */
-    bool scatter(
-    const Ray& r_in,
-    const HitRecord& rec,
-    ScatterRecord& srec
-) const override {
+        real get_roughness() const {
+            return roughness;
+        }
 
-    Vec3 v = -unit_vector(r_in.direction());
+        real get_metalness() const {
+            return metalness;
+        }
+        
+        /**
+         * Samples and evaluates the Cook-Torrance GGX
+         * specular BRDF.
+         */
+        bool scatter(const Ray& r_in, const HitRecord& rec, ScatterRecord& srec) const override {
 
-    real n_dot_v = dot(rec.normal, v);
+            Vec3 v = -unit_vector(r_in.direction());
 
-    if (n_dot_v <= 0.0)
-        return false;
+            real n_dot_v = dot(rec.normal, v);
 
-    // Calculate base reflectivity.
-    Color base_color = albedo->value(rec.u, rec.v, rec.p);
+            if (n_dot_v <= 0.0) return false;
 
-    Color f0(
-        0.04 * (1.0 - metalness) + base_color.r() * metalness,
-        0.04 * (1.0 - metalness) + base_color.g() * metalness,
-        0.04 * (1.0 - metalness) + base_color.b() * metalness
-    );
+            // Calculate base reflectivity.
+            Color base_color = albedo->value(rec.u, rec.v, rec.p);
 
-    // Store the material parameters for BRDF evaluation.
-    srec.attenuation = f0;
+            Color f0(0.04 * (1.0 - metalness) + base_color.r() * metalness, 0.04 * (1.0 - metalness) + base_color.g() * metalness,
+                0.04 * (1.0 - metalness) + base_color.b() * metalness);
 
-    // Provide the GGX sampling distribution.
-    srec.pdf_ptr = make_shared<GGXPdf>(
-        rec.normal,
-        v,
-        roughness
-    );
+            // Store the material parameters for BRDF evaluation.
+            srec.attenuation = f0;
 
-    srec.skip_pdf = false;
+            // Provide the GGX sampling distribution.
+            srec.pdf_ptr = make_shared<GGXPdf>(rec.normal, v, roughness);
 
-    return true;
-}
+            srec.skip_pdf = false;
 
-Color scattering_value(
-    const Ray& r_in,
-    const HitRecord& rec,
-    const Ray& scattered,
-    const Color& attenuation
-) const override {
+            return true;
+        }
 
-    Vec3 n = rec.normal;
-    Vec3 v = -unit_vector(r_in.direction());
-    Vec3 l = unit_vector(scattered.direction());
+        Color scattering_value(const Ray& r_in, const HitRecord& rec, const Ray& scattered,const Color& attenuation) const override {
+            Vec3 n = rec.normal;
+            Vec3 v = -unit_vector(r_in.direction());
+            Vec3 l = unit_vector(scattered.direction());
 
-    real n_dot_v = std::max(dot(n, v), real(0));
-    real n_dot_l = std::max(dot(n, l), real(0));
+            real n_dot_v = std::max(dot(n, v), real(0));
+            real n_dot_l = std::max(dot(n, l), real(0));
 
-    if (n_dot_v <= 1e-8 || n_dot_l <= 0.0)
-        return Color(0, 0, 0);
+            if (n_dot_v <= 1e-8 || n_dot_l <= 0.0) return Color(0, 0, 0);
 
-    Vec3 h = unit_vector(v + l);
+            Vec3 h = unit_vector(v + l);
 
-    Color base_color = albedo->value(rec.u, rec.v, rec.p);
+            Color base_color = albedo->value(rec.u, rec.v, rec.p);
 
-    Color f0(
-        0.04 * (1.0 - metalness) + base_color.r() * metalness,
-        0.04 * (1.0 - metalness) + base_color.g() * metalness,
-        0.04 * (1.0 - metalness) + base_color.b() * metalness
-    );
+            Color f0(0.04 * (1.0 - metalness) + base_color.r() * metalness, 0.04 * (1.0 - metalness) + base_color.g() * metalness,
+                0.04 * (1.0 - metalness) + base_color.b() * metalness);
 
-    Color F = fresnel_schlick(
-        std::max(dot(v, h), real(0)),
-        f0
-    );
+            Color F = fresnel_schlick(std::max(dot(v, h), real(0)), f0);
 
-    real D = distribution_ggx(n, h, roughness);
-    real G = geometry_smith(n, v, l, roughness);
+            real D = distribution_ggx(n, h, roughness);
+            real G = geometry_smith(n, v, l, roughness);
 
-    real factor = D * G / (4.0 * n_dot_v);
+            real factor = D * G / (4.0 * n_dot_v);
 
-    return F * factor;
-}
+            return F * factor;
+        }
 };
-
 
 #endif

@@ -10,7 +10,6 @@
 
 constexpr int GPU_MAX_PATH_DEPTH = 64;
 
-// GPU-compatible pixel color.
 struct GPUColor {
     float r;
     float g;
@@ -23,8 +22,10 @@ struct GPUSceneHit {
     int is_medium;
 };
 
-__device__ inline GPUTraversalResult gpu_medium_boundary_hit(const GPUPrimitive* primitives,
-                                                             int primitive_count, const GPURay& ray,
+/**
+ * Find closest intersection ray against an array of boundary primitives within a min and a max.
+ */
+__device__ inline GPUTraversalResult gpu_medium_boundary_hit(const GPUPrimitive* primitives, int primitive_count, const GPURay& ray,
                                                              float ray_t_min, float ray_t_max) {
     GPUTraversalResult result{};
     result.t = ray_t_max;
@@ -47,17 +48,7 @@ __device__ inline GPUTraversalResult gpu_medium_boundary_hit(const GPUPrimitive*
         float normal_y;
         float normal_z;
 
-        if (!gpu_primitive_hit(primitive,
-                               local_ray,
-                               ray_t_min,
-                               result.t,
-                               hit_t,
-                               hit_x,
-                               hit_y,
-                               hit_z,
-                               normal_x,
-                               normal_y,
-                               normal_z)) {
+        if (!gpu_primitive_hit(primitive, local_ray, ray_t_min, result.t, hit_t, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z)) {
             continue;
         }
 
@@ -78,17 +69,16 @@ __device__ inline GPUTraversalResult gpu_medium_boundary_hit(const GPUPrimitive*
     return result;
 }
 
-// Finds the nearest surface or constant-medium scattering event.
-__device__ inline GPUSceneHit gpu_scene_hit(const GPUBvhNode* nodes, const GPUPrimitive* primitives,
-                                            const GPUMedium* media,
-                                            const GPUPrimitive* medium_boundary_primitives,
-                                            int node_count, int primitive_count, int medium_count,
-                                            int medium_boundary_primitive_count, const GPURay& ray,
-                                            float ray_t_min, float ray_t_max, unsigned int& seed) {
+/**
+ * Finds the nearest surface or constant-medium scattering event.
+ */
+__device__ inline GPUSceneHit gpu_scene_hit(const GPUBvhNode* nodes, const GPUPrimitive* primitives, const GPUMedium* media,
+                                            const GPUPrimitive* medium_boundary_primitives, int node_count, int primitive_count, 
+                                            int medium_count, int medium_boundary_primitive_count, const GPURay& ray, float ray_t_min, 
+                                            float ray_t_max, unsigned int& seed) {
     GPUSceneHit result{};
 
-    result.hit =
-        gpu_bvh_hit(nodes, primitives, node_count, primitive_count, ray, ray_t_min, ray_t_max);
+    result.hit = gpu_bvh_hit(nodes, primitives, node_count, primitive_count, ray, ray_t_min, ray_t_max);
 
     result.material_index = -1;
     result.is_medium = 0;
@@ -127,9 +117,7 @@ __device__ inline GPUSceneHit gpu_scene_hit(const GPUBvhNode* nodes, const GPUPr
         float available_distance = 0.0f;
         float medium_t = -1.0f;
 
-        // --------------------------------------------------
         // Analytic sphere boundary.
-        // --------------------------------------------------
         if (medium.boundary_count == 0) {
             const float center_x = medium.center_x + ray.time * medium.center_velocity_x;
             const float center_y = medium.center_y + ray.time * medium.center_velocity_y;
@@ -192,12 +180,7 @@ __device__ inline GPUSceneHit gpu_scene_hit(const GPUBvhNode* nodes, const GPUPr
             }
 
             medium_t = entry_t + sampled_distance / ray_length;
-        }
-
-        // --------------------------------------------------
-        // General primitive boundary.
-        // --------------------------------------------------
-        else {
+        } else { // General primitive boundary.
             if (medium_boundary_primitives == nullptr || medium.boundary_start < 0 ||
                 medium.boundary_count <= 0 ||
                 medium.boundary_start > medium_boundary_primitive_count ||
@@ -205,19 +188,17 @@ __device__ inline GPUSceneHit gpu_scene_hit(const GPUBvhNode* nodes, const GPUPr
                 continue;
             }
 
-            const GPUPrimitive* boundary_primitives =
-                medium_boundary_primitives + medium.boundary_start;
+            const GPUPrimitive* boundary_primitives = medium_boundary_primitives + medium.boundary_start;
 
-            const GPUTraversalResult first_hit = gpu_medium_boundary_hit(
-                boundary_primitives, medium.boundary_count, ray, -1.0e30f, 1.0e30f);
+            const GPUTraversalResult first_hit = gpu_medium_boundary_hit(boundary_primitives, medium.boundary_count, ray, -1.0e30f, 1.0e30f);
 
             if (!first_hit.hit) {
                 continue;
             }
 
             const float second_hit_t_min = nextafterf(first_hit.t + 0.0001f, 1.0e30f);
-            const GPUTraversalResult second_hit = gpu_medium_boundary_hit(
-                boundary_primitives, medium.boundary_count, ray, second_hit_t_min, 1.0e30f);
+            const GPUTraversalResult second_hit = gpu_medium_boundary_hit(boundary_primitives, medium.boundary_count, ray, 
+                second_hit_t_min, 1.0e30f);
 
             if (!second_hit.hit) {
                 continue;
@@ -242,7 +223,6 @@ __device__ inline GPUSceneHit gpu_scene_hit(const GPUBvhNode* nodes, const GPUPr
                 continue;
             }
 
-            // Match ConstantMedium::hit(): integrate between its first two hits.
             available_distance = (exit_t - entry_t) * ray_length;
 
             float random_value = gpu_random_float(seed);
@@ -289,14 +269,13 @@ __device__ inline GPUSceneHit gpu_scene_hit(const GPUBvhNode* nodes, const GPUPr
     return result;
 }
 
-// Traces one path through the scene.
-__device__ inline GPUVec3
-gpu_trace_path(const GPUCamera& camera, GPURay ray, int max_depth, const GPUBvhNode* nodes,
-               const GPUPrimitive* primitives, const GPUMedium* media,
-               const GPUPrimitive* medium_boundary_primitives, const GPUMaterial* materials,
-               const int* light_indices, int node_count, int primitive_count, int medium_count,
-               int medium_boundary_primitive_count, int material_count, int light_count,
-               const GPUTextureContext& texture_context, unsigned int& seed) {
+/**
+ * Traces one path through the scene.
+ */
+__device__ inline GPUVec3 gpu_trace_path(const GPUCamera& camera, GPURay ray, int max_depth, const GPUBvhNode* nodes, const GPUPrimitive* primitives, 
+               const GPUMedium* media, const GPUPrimitive* medium_boundary_primitives, const GPUMaterial* materials,
+               const int* light_indices, int node_count, int primitive_count, int medium_count, int medium_boundary_primitive_count, 
+               int material_count, int light_count, const GPUTextureContext& texture_context, unsigned int& seed) {
     GPUVec3 emission_stack[GPU_MAX_PATH_DEPTH];
     GPUVec3 scattering_factor_stack[GPU_MAX_PATH_DEPTH];
 
@@ -315,18 +294,8 @@ gpu_trace_path(const GPUCamera& camera, GPURay ray, int max_depth, const GPUBvhN
     }
 
     for (int depth = 0; depth < depth_limit; depth++) {
-        GPUSceneHit scene_hit = gpu_scene_hit(nodes,
-                                              primitives,
-                                              media,
-                                              medium_boundary_primitives,
-                                              node_count,
-                                              primitive_count,
-                                              medium_count,
-                                              medium_boundary_primitive_count,
-                                              ray,
-                                              0.001f,
-                                              1.0e30f,
-                                              seed);
+        GPUSceneHit scene_hit = gpu_scene_hit(nodes, primitives, media, medium_boundary_primitives, node_count, primitive_count, 
+                                              medium_count, medium_boundary_primitive_count, ray, 0.001f, 1.0e30f, seed);
 
         GPUTraversalResult hit = scene_hit.hit;
 
@@ -358,9 +327,6 @@ gpu_trace_path(const GPUCamera& camera, GPURay ray, int max_depth, const GPUBvhN
 
         bool did_scatter = gpu_material_scatter(material, ray, hit, seed, scatter, texture_context);
 
-        // Metal and dielectric rays skip PDF sampling.
-        // Continue tracing them through the same iterative path
-        // so they can encounter surfaces and constant media.
         if (did_scatter && scatter.skip_pdf) {
             emission_stack[stack_size] = emitted;
 
@@ -393,31 +359,16 @@ gpu_trace_path(const GPUCamera& camera, GPURay ray, int max_depth, const GPUBvhN
         float direction_y = 0.0f;
         float direction_z = 0.0f;
 
-        bool generated = gpu_mixture_pdf_generate(mixture,
-                                                  primitives,
-                                                  light_indices,
-                                                  light_count,
-                                                  hittable_pdf,
-                                                  scatter,
-                                                  seed,
-                                                  direction_x,
-                                                  direction_y,
-                                                  direction_z);
+        bool generated = gpu_mixture_pdf_generate(mixture, primitives, light_indices, light_count, hittable_pdf, scatter, seed,
+                                                  direction_x, direction_y, direction_z);
 
         if (!generated) {
             result = emitted;
             break;
         }
 
-        float pdf_value = gpu_mixture_pdf_value(mixture,
-                                                primitives,
-                                                light_indices,
-                                                light_count,
-                                                hittable_pdf,
-                                                scatter,
-                                                direction_x,
-                                                direction_y,
-                                                direction_z);
+        float pdf_value = gpu_mixture_pdf_value(mixture, primitives, light_indices, light_count, hittable_pdf, scatter,
+                                                direction_x, direction_y, direction_z);
 
         if (pdf_value <= 1e-8f) {
             result = emitted;
@@ -426,8 +377,7 @@ gpu_trace_path(const GPUCamera& camera, GPURay ray, int max_depth, const GPUBvhN
 
         GPUVec3 scattered_direction{direction_x, direction_y, direction_z};
 
-        GPUVec3 scattering_value =
-            gpu_material_scattering_value(material, scatter, ray, hit, scattered_direction);
+        GPUVec3 scattering_value = gpu_material_scattering_value(material, scatter, ray, hit, scattered_direction);
 
         GPUVec3 scattering_factor = scattering_value * (1.0f / pdf_value);
 
@@ -453,17 +403,16 @@ gpu_trace_path(const GPUCamera& camera, GPURay ray, int max_depth, const GPUBvhN
     return result;
 }
 
-// Renders a scene using multiple stratified camera samples per pixel.
-// Supports thin-lens depth of field through aperture sampling.
-// One CUDA thread handles one pixel.
-__global__ void gpu_render_scene_multisample(
-    GPUCamera camera, const GPUBvhNode* nodes, const GPUPrimitive* primitives,
-    const GPUMedium* media, const GPUPrimitive* medium_boundary_primitives,
-    const GPUMaterial* materials, const int* light_indices, const GPUTexture* textures,
-    const GPUTexturePixel* texture_pixels, const GPUPerlin* perlin_data, int node_count,
-    int primitive_count, int medium_count, int medium_boundary_primitive_count, int material_count,
-    int light_count, int texture_count, int texture_pixel_count, int perlin_count,
-    GPUColor* pixels) {
+/**
+ * Renders a scene using multiple stratified camera samples per pixel. One CUDA thread handles one pixel.
+ */
+__global__ void gpu_render_scene_multisample(GPUCamera camera, const GPUBvhNode* nodes, const GPUPrimitive* primitives, 
+                                             const GPUMedium* media, const GPUPrimitive* medium_boundary_primitives,
+                                             const GPUMaterial* materials, const int* light_indices, const GPUTexture* textures,
+                                             const GPUTexturePixel* texture_pixels, const GPUPerlin* perlin_data, int node_count,
+                                             int primitive_count, int medium_count, int medium_boundary_primitive_count, 
+                                             int material_count, int light_count, int texture_count, int texture_pixel_count, 
+                                             int perlin_count, GPUColor* pixels) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
 
     int pixel_count = camera.image_width * camera.image_height;
@@ -482,8 +431,7 @@ __global__ void gpu_render_scene_multisample(
 
     int sample_count = camera.sqrt_spp * camera.sqrt_spp;
 
-    const GPUTextureContext texture_context{
-        textures, texture_count, texture_pixels, texture_pixel_count, perlin_data, perlin_count};
+    const GPUTextureContext texture_context{textures, texture_count, texture_pixels, texture_pixel_count, perlin_data, perlin_count};
 
     GPUVec3 accumulated{0.0f, 0.0f, 0.0f};
 
@@ -491,20 +439,16 @@ __global__ void gpu_render_scene_multisample(
         for (int s_i = 0; s_i < camera.sqrt_spp; s_i++) {
             int sample_index = s_j * camera.sqrt_spp + s_i;
 
-            const unsigned long long sample_key =
-                static_cast<unsigned long long>(index) *
-                    static_cast<unsigned long long>(sample_count) +
+            const unsigned long long sample_key = static_cast<unsigned long long>(index) * static_cast<unsigned long long>(sample_count) +
                 static_cast<unsigned int>(sample_index + 1);
-            unsigned int seed = gpu_hash_seed(camera.random_seed +
-                                              static_cast<unsigned int>(sample_key));
+            unsigned int seed = gpu_hash_seed(camera.random_seed + static_cast<unsigned int>(sample_key));
 
             float offset_x;
             float offset_y;
 
             gpu_sample_square_stratified(camera, s_i, s_j, seed, offset_x, offset_y);
 
-            GPUVec3 pixel_position = camera.pixel00_loc + (i + offset_x) * camera.pixel_delta_u +
-                                     (j + offset_y) * camera.pixel_delta_v;
+            GPUVec3 pixel_position = camera.pixel00_loc + (i + offset_x) * camera.pixel_delta_u + (j + offset_y) * camera.pixel_delta_v;
 
             GPUVec3 ray_origin = camera.center;
 
@@ -519,23 +463,9 @@ __global__ void gpu_render_scene_multisample(
 
             GPURay ray = gpu_make_ray(ray_origin, ray_direction, ray_time);
 
-            GPUVec3 sample_color = gpu_trace_path(camera,
-                                                  ray,
-                                                  camera.max_ray_bounces,
-                                                  nodes,
-                                                  primitives,
-                                                  media,
-                                                  medium_boundary_primitives,
-                                                  materials,
-                                                  light_indices,
-                                                  node_count,
-                                                  primitive_count,
-                                                  medium_count,
-                                                  medium_boundary_primitive_count,
-                                                  material_count,
-                                                  light_count,
-                                                  texture_context,
-                                                  seed);
+            GPUVec3 sample_color = gpu_trace_path(camera, ray, camera.max_ray_bounces, nodes, primitives, media, medium_boundary_primitives,
+                                                  materials, light_indices, node_count, primitive_count, medium_count,
+                                                  medium_boundary_primitive_count, material_count, light_count, texture_context, seed);
 
             accumulated = accumulated + sample_color;
         }
@@ -548,8 +478,9 @@ __global__ void gpu_render_scene_multisample(
     pixels[index] = GPUColor{accumulated.x, accumulated.y, accumulated.z};
 }
 
-// Generates a camera ray and calculates its background color.
-// One CUDA thread handles one pixel.
+/**
+ * Generates a camera ray and calculates its background color. One CUDA thread handles one pixel.
+ */
 __global__ void gpu_render_background(GPUCamera camera, GPUColor* pixels) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -562,12 +493,12 @@ __global__ void gpu_render_background(GPUCamera camera, GPUColor* pixels) {
     pixels[index] = GPUColor{camera.background_r, camera.background_g, camera.background_b};
 }
 
-// Generates camera rays and renders a scene using flat material colors.
-__global__ void gpu_render_scene(GPUCamera camera, const GPUBvhNode* nodes,
-                                 const GPUPrimitive* primitives, const GPUMaterial* materials,
-                                 const GPUTexture* textures, const GPUTexturePixel* texture_pixels,
-                                 const GPUPerlin* perlin_data, int node_count, int primitive_count,
-                                 int material_count, int texture_count, int texture_pixel_count,
+/**
+ * Generates camera rays and renders a scene using flat material colors.
+ */
+__global__ void gpu_render_scene(GPUCamera camera, const GPUBvhNode* nodes, const GPUPrimitive* primitives, const GPUMaterial* materials,
+                                 const GPUTexture* textures, const GPUTexturePixel* texture_pixels, const GPUPerlin* perlin_data, 
+                                 int node_count, int primitive_count, int material_count, int texture_count, int texture_pixel_count,
                                  int perlin_count, GPUColor* pixels) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -586,15 +517,9 @@ __global__ void gpu_render_scene(GPUCamera camera, const GPUBvhNode* nodes,
 
     float pixel_z = camera.pixel00_loc.z + i * camera.pixel_delta_u.z + j * camera.pixel_delta_v.z;
 
-    GPURay ray{camera.center.x,
-               camera.center.y,
-               camera.center.z,
-               pixel_x - camera.center.x,
-               pixel_y - camera.center.y,
-               pixel_z - camera.center.z};
+    GPURay ray{camera.center.x, camera.center.y, camera.center.z, pixel_x - camera.center.x, pixel_y - camera.center.y, pixel_z - camera.center.z};
 
-    GPUTraversalResult hit =
-        gpu_bvh_hit(nodes, primitives, node_count, primitive_count, ray, 0.001f, 1.0e30f);
+    GPUTraversalResult hit = gpu_bvh_hit(nodes, primitives, node_count, primitive_count, ray, 0.001f, 1.0e30f);
 
     if (hit.stack_overflow) {
         pixels[index] = GPUColor{1.0f, 0.0f, 1.0f};
@@ -626,38 +551,24 @@ __global__ void gpu_render_scene(GPUCamera camera, const GPUBvhNode* nodes,
         textures, texture_count, texture_pixels, texture_pixel_count, perlin_data, perlin_count};
 
     if (material.type == GPUMaterialType::DiffuseLight) {
-        const GPUVec3 emission =
-            material.emission_texture_index >= 0
-                ? gpu_texture_value(texture_context,
-                                    material.emission_texture_index,
-                                    hit.u,
-                                    hit.v,
-                                    hit.position_x,
-                                    hit.position_y,
-                                    hit.position_z)
+        const GPUVec3 emission = material.emission_texture_index >= 0
+                ? gpu_texture_value(texture_context, material.emission_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                 : GPUVec3{material.emission_r, material.emission_g, material.emission_b};
 
         pixels[index] = GPUColor{emission.x, emission.y, emission.z};
     } else {
-        const GPUVec3 albedo =
-            material.albedo_texture_index >= 0
-                ? gpu_texture_value(texture_context,
-                                    material.albedo_texture_index,
-                                    hit.u,
-                                    hit.v,
-                                    hit.position_x,
-                                    hit.position_y,
-                                    hit.position_z)
+        const GPUVec3 albedo = material.albedo_texture_index >= 0
+                ? gpu_texture_value(texture_context, material.albedo_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                 : GPUVec3{material.albedo_r, material.albedo_g, material.albedo_b};
 
         pixels[index] = GPUColor{albedo.x, albedo.y, albedo.z};
     }
 }
 
-// Renders surface normals as RGB colors.
-// One CUDA thread handles one pixel.
-__global__ void gpu_render_normals(GPUCamera camera, const GPUBvhNode* nodes,
-                                   const GPUPrimitive* primitives, int node_count,
+/**
+ * Renders surface normals as RGB colors. One CUDA thread handles one pixel.
+ */
+__global__ void gpu_render_normals(GPUCamera camera, const GPUBvhNode* nodes, const GPUPrimitive* primitives, int node_count,
                                    int primitive_count, GPUColor* pixels) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -676,15 +587,9 @@ __global__ void gpu_render_normals(GPUCamera camera, const GPUBvhNode* nodes,
 
     float pixel_z = camera.pixel00_loc.z + i * camera.pixel_delta_u.z + j * camera.pixel_delta_v.z;
 
-    GPURay ray{camera.center.x,
-               camera.center.y,
-               camera.center.z,
-               pixel_x - camera.center.x,
-               pixel_y - camera.center.y,
-               pixel_z - camera.center.z};
+    GPURay ray{camera.center.x, camera.center.y, camera.center.z, pixel_x - camera.center.x, pixel_y - camera.center.y, pixel_z - camera.center.z};
 
-    GPUTraversalResult hit =
-        gpu_bvh_hit(nodes, primitives, node_count, primitive_count, ray, 0.001f, 1.0e30f);
+    GPUTraversalResult hit = gpu_bvh_hit(nodes, primitives, node_count, primitive_count, ray, 0.001f, 1.0e30f);
 
     if (hit.stack_overflow) {
         pixels[index] = GPUColor{1.0f, 0.0f, 1.0f};
@@ -700,14 +605,12 @@ __global__ void gpu_render_normals(GPUCamera camera, const GPUBvhNode* nodes,
         0.5f * (hit.normal_x + 1.0f), 0.5f * (hit.normal_y + 1.0f), 0.5f * (hit.normal_z + 1.0f)};
 }
 
-// Renders Lambertian materials using a directional light.
-// Surface normals are oriented against the incoming camera ray.
-__global__ void gpu_render_diffuse(GPUCamera camera, const GPUBvhNode* nodes,
-                                   const GPUPrimitive* primitives, const GPUMaterial* materials,
-                                   const GPUTexture* textures,
-                                   const GPUTexturePixel* texture_pixels,
-                                   const GPUPerlin* perlin_data, int node_count,
-                                   int primitive_count, int material_count, int texture_count,
+/**
+ * Renders Lambertian materials using a directional light. Surface normals are oriented against the incoming camera ray.
+ */
+__global__ void gpu_render_diffuse(GPUCamera camera, const GPUBvhNode* nodes, const GPUPrimitive* primitives, const GPUMaterial* materials,
+                                   const GPUTexture* textures, const GPUTexturePixel* texture_pixels, const GPUPerlin* perlin_data, 
+                                   int node_count, int primitive_count, int material_count, int texture_count,
                                    int texture_pixel_count, int perlin_count, GPUColor* pixels) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -726,15 +629,9 @@ __global__ void gpu_render_diffuse(GPUCamera camera, const GPUBvhNode* nodes,
 
     float pixel_z = camera.pixel00_loc.z + i * camera.pixel_delta_u.z + j * camera.pixel_delta_v.z;
 
-    GPURay ray{camera.center.x,
-               camera.center.y,
-               camera.center.z,
-               pixel_x - camera.center.x,
-               pixel_y - camera.center.y,
-               pixel_z - camera.center.z};
+    GPURay ray{camera.center.x, camera.center.y, camera.center.z, pixel_x - camera.center.x, pixel_y - camera.center.y, pixel_z - camera.center.z};
 
-    GPUTraversalResult hit =
-        gpu_bvh_hit(nodes, primitives, node_count, primitive_count, ray, 0.001f, 1.0e30f);
+    GPUTraversalResult hit = gpu_bvh_hit(nodes, primitives, node_count, primitive_count, ray, 0.001f, 1.0e30f);
 
     if (hit.stack_overflow) {
         pixels[index] = GPUColor{1.0f, 0.0f, 1.0f};
@@ -767,15 +664,8 @@ __global__ void gpu_render_diffuse(GPUCamera camera, const GPUBvhNode* nodes,
 
     // Emissive surfaces return their emitted radiance.
     if (material.type == GPUMaterialType::DiffuseLight) {
-        const GPUVec3 emission =
-            material.emission_texture_index >= 0
-                ? gpu_texture_value(texture_context,
-                                    material.emission_texture_index,
-                                    hit.u,
-                                    hit.v,
-                                    hit.position_x,
-                                    hit.position_y,
-                                    hit.position_z)
+        const GPUVec3 emission = material.emission_texture_index >= 0
+                ? gpu_texture_value(texture_context, material.emission_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                 : GPUVec3{material.emission_r, material.emission_g, material.emission_b};
 
         pixels[index] = GPUColor{emission.x, emission.y, emission.z};
@@ -817,17 +707,10 @@ __global__ void gpu_render_diffuse(GPUCamera camera, const GPUBvhNode* nodes,
     }
 
     const GPUVec3 albedo = material.albedo_texture_index >= 0
-                               ? gpu_texture_value(texture_context,
-                                                   material.albedo_texture_index,
-                                                   hit.u,
-                                                   hit.v,
-                                                   hit.position_x,
-                                                   hit.position_y,
-                                                   hit.position_z)
+                               ? gpu_texture_value(texture_context, material.albedo_texture_index, hit.u, hit.v, hit.position_x, hit.position_y, hit.position_z)
                                : GPUVec3{material.albedo_r, material.albedo_g, material.albedo_b};
 
-    pixels[index] = GPUColor{
-        albedo.x * diffuse_intensity, albedo.y * diffuse_intensity, albedo.z * diffuse_intensity};
+    pixels[index] = GPUColor{albedo.x * diffuse_intensity, albedo.y * diffuse_intensity, albedo.z * diffuse_intensity};
 }
 
 #endif

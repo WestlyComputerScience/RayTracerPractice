@@ -21,6 +21,9 @@
 #include "texture.h"
 #include "triangle.h"
 
+/**
+ * Recursively registers a CPU texture into scene textures and returns an integer index.
+ */
 inline int add_texture_to_gpu_scene(GPUScene& scene, const shared_ptr<Texture>& texture) {
     if (!texture) {
         throw std::runtime_error("Cannot register a null GPU texture.");
@@ -115,8 +118,10 @@ inline int add_texture_to_gpu_scene(GPUScene& scene, const shared_ptr<Texture>& 
     return texture_index;
 }
 
-inline void set_solid_texture_fallback(GPUMaterial& material, const shared_ptr<Texture>& texture,
-                                       bool emission = false) {
+/**
+ * When Texture is a SolidColor, copy it's RGB values directly into either material emmision or albedo.
+ */
+inline void set_solid_texture_fallback(GPUMaterial& material, const shared_ptr<Texture>& texture, bool emission = false) {
     const auto solid = std::dynamic_pointer_cast<SolidColor>(texture);
 
     if (!solid) {
@@ -134,6 +139,10 @@ inline void set_solid_texture_fallback(GPUMaterial& material, const shared_ptr<T
         material.albedo_b = static_cast<float>(color.b());
     }
 }
+
+/**
+ * Convert each specific CPU material subclass into a GPUMaterial struct.
+ */
 
 inline GPUMaterial convert_lambertian_to_gpu(GPUScene& scene, const Lambertian& material) {
     GPUMaterial gpu_material{};
@@ -210,6 +219,10 @@ inline GPUMaterial convert_ggx_to_gpu(GPUScene& scene, const GGXMaterial& materi
     return gpu_material;
 }
 
+/**
+ * Dispatchesa polymorphic CPU Material pointer to its corresponding converter, appends the 
+ * resulting GPUMaterial to scene materials and returns its index.
+ */
 inline int add_material_to_gpu_scene(GPUScene& scene, const shared_ptr<Material>& material) {
     if (!material) {
         throw std::runtime_error("Cannot register a null material.");
@@ -252,7 +265,10 @@ inline int add_material_to_gpu_scene(GPUScene& scene, const shared_ptr<Material>
     return material_index;
 }
 
-// Converts a CPU Quad into GPU-compatible primitive data.
+/**
+ * Converts a CPU Primitive into GPU-compatible primitive data.
+ */
+
 inline GPUPrimitive convert_quad_to_gpu(const Quad& quad, int material_index) {
     GPUPrimitive primitive{};
 
@@ -302,7 +318,6 @@ inline GPUPrimitive convert_quad_to_gpu(const Quad& quad, int material_index) {
     return primitive;
 }
 
-// Converts a CPU Triangle into GPU-compatible primitive data.
 inline GPUPrimitive convert_triangle_to_gpu(const Triangle& triangle, int material_index) {
     GPUPrimitive primitive{};
 
@@ -342,7 +357,6 @@ inline GPUPrimitive convert_triangle_to_gpu(const Triangle& triangle, int materi
     return primitive;
 }
 
-// Converts a CPU Sphere into GPU-compatible primitive data.
 inline GPUPrimitive convert_sphere_to_gpu(const Sphere& sphere, int material_index) {
     GPUPrimitive primitive{};
 
@@ -375,7 +389,6 @@ inline GPUPrimitive convert_sphere_to_gpu(const Sphere& sphere, int material_ind
     return primitive;
 }
 
-// Converts a CPU Cone into GPU-compatible primitive data.
 inline GPUPrimitive convert_cone_to_gpu(const Cone& cone, int material_index) {
     GPUPrimitive primitive{};
 
@@ -475,8 +488,7 @@ inline GPUPrimitive convert_hyperboloid_to_gpu(const Hyperboloid& hyperboloid, i
     return primitive;
 }
 
-inline GPUPrimitive convert_hyperbolic_paraboloid_to_gpu(const HyperbolicParaboloid& surface,
-                                                         int material_index) {
+inline GPUPrimitive convert_hyperbolic_paraboloid_to_gpu(const HyperbolicParaboloid& surface, int material_index) {
     GPUPrimitive primitive{};
 
     primitive.type = GPUPrimitiveType::HyperbolicParaboloid;
@@ -596,8 +608,7 @@ inline GPUPrimitive convert_chair_surface_to_gpu(const ChairSurface& surface, in
     return primitive;
 }
 
-inline GPUPrimitive convert_kummer_surface_to_gpu(const KummerSurface& surface,
-                                                  int material_index) {
+inline GPUPrimitive convert_kummer_surface_to_gpu(const KummerSurface& surface, int material_index) {
     GPUPrimitive primitive{};
 
     primitive.type = GPUPrimitiveType::KummerSurface;
@@ -657,8 +668,7 @@ inline GPUPrimitive convert_roman_surface_to_gpu(const RomanSurface& surface, in
     return primitive;
 }
 
-inline GPUPrimitive convert_goursat_surface_to_gpu(const GoursatSurface& surface,
-                                                   int material_index) {
+inline GPUPrimitive convert_goursat_surface_to_gpu(const GoursatSurface& surface, int material_index) {
     GPUPrimitive primitive{};
 
     primitive.type = GPUPrimitiveType::GoursatSurface;
@@ -735,8 +745,11 @@ struct GPURigidTransform {
     float offset_z = 0.0f;
 };
 
-inline void transform_rigid_point(float& x, float& y, float& z,
-                                  const GPURigidTransform& transform) {
+/**
+ * Apply a rigid transform in place to a 3D point.
+ */
+
+inline void transform_rigid_point(float& x, float& y, float& z, const GPURigidTransform& transform) {
     const float old_x = x;
     const float old_z = z;
 
@@ -747,8 +760,7 @@ inline void transform_rigid_point(float& x, float& y, float& z,
     z = -transform.sin_theta * old_x + transform.cos_theta * old_z + transform.offset_z;
 }
 
-inline void transform_rigid_vector(float& x, float& y, float& z,
-                                   const GPURigidTransform& transform) {
+inline void transform_rigid_vector(float& x, float& y, float& z, const GPURigidTransform& transform) {
     const float old_x = x;
     const float old_z = z;
 
@@ -759,8 +771,10 @@ inline void transform_rigid_vector(float& x, float& y, float& z,
     (void)y;
 }
 
-inline GPURigidTransform compose_gpu_translate(const GPURigidTransform& parent,
-                                               const Vec3& offset) {
+/**
+ * Apply a GPU transform in place to a 3D Point.
+ */
+inline GPURigidTransform compose_gpu_translate(const GPURigidTransform& parent, const Vec3& offset) {
     GPURigidTransform child = parent;
 
     float x = static_cast<float>(offset.x());
@@ -775,8 +789,7 @@ inline GPURigidTransform compose_gpu_translate(const GPURigidTransform& parent,
     return child;
 }
 
-inline GPURigidTransform compose_gpu_rotate_y(const GPURigidTransform& parent,
-                                              const RotateY& rotation) {
+inline GPURigidTransform compose_gpu_rotate_y(const GPURigidTransform& parent, const RotateY& rotation) {
     GPURigidTransform child = parent;
 
     const float local_cos = static_cast<float>(rotation.get_cos_theta());
@@ -788,6 +801,9 @@ inline GPURigidTransform compose_gpu_rotate_y(const GPURigidTransform& parent,
     return child;
 }
 
+/**
+ * Transforms fields on a primitive, then recomputes the world space.
+ */
 inline void apply_gpu_scene_transform(GPUPrimitive& primitive, const GPURigidTransform& transform) {
     const bool is_identity = transform.cos_theta == 1.0f && transform.sin_theta == 0.0f &&
                              transform.offset_x == 0.0f && transform.offset_y == 0.0f &&
@@ -841,8 +857,11 @@ inline void apply_gpu_scene_transform(GPUPrimitive& primitive, const GPURigidTra
     primitive.max_z = max_z;
 }
 
-inline bool extract_medium_sphere_boundary(const shared_ptr<Hittable>& object,
-                                           const GPURigidTransform& transform, GPUMedium& medium) {
+/**
+ * Recursively unwraps translate and rotate wrappers to check if a medium boundary is a Sphere, writing it's information and 
+ * returning true.
+ */
+inline bool extract_medium_sphere_boundary(const shared_ptr<Hittable>& object, const GPURigidTransform& transform, GPUMedium& medium) {
     if (!object) {
         throw std::runtime_error("GPU medium boundary contains a null object.");
     }
@@ -860,10 +879,7 @@ inline bool extract_medium_sphere_boundary(const shared_ptr<Hittable>& object,
 
         transform_rigid_point(medium.center_x, medium.center_y, medium.center_z, transform);
 
-        transform_rigid_vector(medium.center_velocity_x,
-                               medium.center_velocity_y,
-                               medium.center_velocity_z,
-                               transform);
+        transform_rigid_vector(medium.center_velocity_x, medium.center_velocity_y, medium.center_velocity_z, transform);
 
         medium.radius = static_cast<float>(sphere->get_radius());
         return true;
@@ -907,9 +923,10 @@ inline bool extract_medium_sphere_boundary(const shared_ptr<Hittable>& object,
     return false;
 }
 
-inline void flatten_medium_boundary(const shared_ptr<Hittable>& object,
-                                    const GPURigidTransform& transform,
-                                    std::vector<GPUPrimitive>& output) {
+/**
+ * Recursively traverses a non-sphere boundary hierarchy, applies rigid transforms, converse leaf primitves, and appends them to output.
+ */
+inline void flatten_medium_boundary(const shared_ptr<Hittable>& object, const GPURigidTransform& transform, std::vector<GPUPrimitive>& output) {
     if (!object) {
         throw std::runtime_error("GPU medium boundary contains a null object.");
     }
@@ -1017,8 +1034,10 @@ inline void flatten_medium_boundary(const shared_ptr<Hittable>& object,
     output.push_back(primitive);
 }
 
-inline GPUMedium add_medium_to_gpu_scene(GPUScene& scene, const ConstantMedium& medium,
-                                         const GPURigidTransform& transform = GPURigidTransform{}) {
+/**
+ * Converts a CPU medium into a GPU medium.
+ */
+inline GPUMedium add_medium_to_gpu_scene(GPUScene& scene, const ConstantMedium& medium, const GPURigidTransform& transform = GPURigidTransform{}) {
     if (medium.get_density() <= 0.0) {
         throw std::runtime_error("GPU constant-medium density must be positive.");
     }
@@ -1065,9 +1084,7 @@ inline GPUMedium add_medium_to_gpu_scene(GPUScene& scene, const ConstantMedium& 
     gpu_medium.center_z = 0.0f;
     gpu_medium.radius = 0.0f;
 
-    scene.medium_boundary_primitives.insert(scene.medium_boundary_primitives.end(),
-                                            boundary_primitives.begin(),
-                                            boundary_primitives.end());
+    scene.medium_boundary_primitives.insert(scene.medium_boundary_primitives.end(), boundary_primitives.begin(), boundary_primitives.end());
 
     return gpu_medium;
 }
@@ -1152,8 +1169,10 @@ inline GPUPrimitive add_triangle_to_gpu_scene(GPUScene& scene, const Triangle& t
     return convert_triangle_to_gpu(triangle, material_index);
 }
 
-inline void append_hittable_to_gpu_scene(GPUScene& scene, const shared_ptr<Hittable>& object,
-                                         const GPURigidTransform& transform) {
+/**
+ * Recursively walks a CPU hittable tree.
+ */
+inline void append_hittable_to_gpu_scene(GPUScene& scene, const shared_ptr<Hittable>& object, const GPURigidTransform& transform) {
     if (!object) {
         throw std::runtime_error("GPU scene contains a null object.");
     }
@@ -1177,16 +1196,13 @@ inline void append_hittable_to_gpu_scene(GPUScene& scene, const shared_ptr<Hitta
     }
 
     if (auto translated = std::dynamic_pointer_cast<Translate>(object)) {
-        append_hittable_to_gpu_scene(scene,
-                                     translated->get_object(),
-                                     compose_gpu_translate(transform, translated->get_offset()));
+        append_hittable_to_gpu_scene(scene, translated->get_object(), compose_gpu_translate(transform, translated->get_offset()));
 
         return;
     }
 
     if (auto rotated = std::dynamic_pointer_cast<RotateY>(object)) {
-        append_hittable_to_gpu_scene(
-            scene, rotated->get_object(), compose_gpu_rotate_y(transform, *rotated));
+        append_hittable_to_gpu_scene(scene, rotated->get_object(), compose_gpu_rotate_y(transform, *rotated));
 
         return;
     }
@@ -1236,6 +1252,10 @@ inline void append_hittable_to_gpu_scene(GPUScene& scene, const shared_ptr<Hitta
     scene.primitives.push_back(primitive);
 }
 
+/**
+ * Builds a complete CPU scene from a CPU hittable list, constructs the flattened GPU BVH, and populates the scene light
+ * indices after BVH sorting.
+ */
 inline GPUScene build_gpu_scene_from_list(const HittableList& world) {
     GPUScene scene{};
     const GPURigidTransform identity{};
@@ -1246,9 +1266,6 @@ inline GPUScene build_gpu_scene_from_list(const HittableList& world) {
 
     build_gpu_bvh(scene);
 
-    // Rebuild light indices after BVH construction because building the BVH
-    // may reorder scene.primitives. Light indices must refer to the final
-    // primitive array used by traversal and PDF sampling.
     scene.light_indices.clear();
 
     for (size_t i = 0; i < scene.primitives.size(); ++i) {
@@ -1259,8 +1276,7 @@ inline GPUScene build_gpu_scene_from_list(const HittableList& world) {
             scene.materials[primitive.material_index].type == GPUMaterialType::DiffuseLight) {
             if (primitive.type != GPUPrimitiveType::Quad &&
                 primitive.type != GPUPrimitiveType::Sphere) {
-                throw std::runtime_error("GPU direct-light sampling supports only "
-                                         "quad and sphere emitters.");
+                throw std::runtime_error("GPU direct-light sampling supports only quad and sphere emitters.");
             }
 
             if (primitive.type == GPUPrimitiveType::Sphere && primitive.parameters[3] <= 0.0f) {

@@ -6,6 +6,10 @@
 #include "gpu_camera.h"
 #include "gpu_scene.h"
 
+/**
+ * Bundles device pointers and element counts for texture nodes, packed image pixels, and perlin noise tables so they
+ * can be passed cleanly into device texture functions.
+ */
 struct GPUTextureContext {
     const GPUTexture* textures;
     int texture_count;
@@ -17,8 +21,10 @@ struct GPUTextureContext {
     int perlin_count;
 };
 
-__device__ inline float gpu_perlin_interp(const GPUPerlin& perlin, float u, float v, float w, int i,
-                                          int j, int k) {
+/**
+ * Evaluates trillinearly interpolated gradient Perlin noise over the unit cibe cel at fractional offsets.
+ */
+__device__ inline float gpu_perlin_interp(const GPUPerlin& perlin, float u, float v, float w, int i, int j, int k) {
     const float uu = u * u * (3.0f - 2.0f * u);
     const float vv = v * v * (3.0f - 2.0f * v);
     const float ww = w * w * (3.0f - 2.0f * w);
@@ -53,6 +59,9 @@ __device__ inline float gpu_perlin_interp(const GPUPerlin& perlin, float u, floa
     return accum;
 }
 
+/**
+ * Evaluiates 3D Perlin noise at world/object point.
+ */
 __device__ inline float gpu_perlin_noise(const GPUPerlin& perlin, float x, float y, float z) {
     const int i = static_cast<int>(floorf(x));
     const int j = static_cast<int>(floorf(y));
@@ -61,8 +70,10 @@ __device__ inline float gpu_perlin_noise(const GPUPerlin& perlin, float x, float
     return gpu_perlin_interp(perlin, x - floorf(x), y - floorf(y), z - floorf(z), i, j, k);
 }
 
-__device__ inline float gpu_perlin_turbulence(const GPUPerlin& perlin, float x, float y, float z,
-                                              int depth) {
+/**
+ * Computes noise.
+ */
+__device__ inline float gpu_perlin_turbulence(const GPUPerlin& perlin, float x, float y, float z, int depth) {
     float accum = 0.0f;
     float weight = 1.0f;
 
@@ -77,8 +88,10 @@ __device__ inline float gpu_perlin_turbulence(const GPUPerlin& perlin, float x, 
     return fabsf(accum);
 }
 
-__device__ inline GPUVec3 gpu_texture_value(const GPUTextureContext& context, int texture_index,
-                                            float u, float v, float x, float y, float z) {
+/**
+ * Evaluates a texture node at surface corrdinates and 3D position and returns an RGB GPU vector.
+ */
+__device__ inline GPUVec3 gpu_texture_value(const GPUTextureContext& context, int texture_index, float u, float v, float x, float y, float z) {
     for (int depth = 0; depth < context.texture_count; ++depth) {
         if (texture_index < 0 || texture_index >= context.texture_count ||
             context.textures == nullptr) {
@@ -92,8 +105,7 @@ __device__ inline GPUVec3 gpu_texture_value(const GPUTextureContext& context, in
             const int cell_y = static_cast<int>(floorf(texture.scale * y));
             const int cell_z = static_cast<int>(floorf(texture.scale * z));
 
-            texture_index = ((cell_x + cell_y + cell_z) % 2 == 0) ? texture.even_texture_index
-                                                                  : texture.odd_texture_index;
+            texture_index = ((cell_x + cell_y + cell_z) % 2 == 0) ? texture.even_texture_index : texture.odd_texture_index;
             continue;
         }
 
@@ -106,9 +118,7 @@ __device__ inline GPUVec3 gpu_texture_value(const GPUTextureContext& context, in
                 return GPUVec3{0.0f, 1.0f, 1.0f};
             }
 
-            const long long pixel_end =
-                static_cast<long long>(texture.image_pixel_start) +
-                static_cast<long long>(texture.image_width) * texture.image_height;
+            const long long pixel_end = static_cast<long long>(texture.image_pixel_start) + static_cast<long long>(texture.image_width) * texture.image_height;
 
             if (context.texture_pixels == nullptr || texture.image_pixel_start < 0 ||
                 pixel_end > context.texture_pixel_count) {
@@ -128,8 +138,7 @@ __device__ inline GPUVec3 gpu_texture_value(const GPUTextureContext& context, in
                       : pixel_y >= texture.image_height ? texture.image_height - 1
                                                         : pixel_y;
 
-            const int pixel_index =
-                texture.image_pixel_start + pixel_y * texture.image_width + pixel_x;
+            const int pixel_index = texture.image_pixel_start + pixel_y * texture.image_width + pixel_x;
 
             const GPUTexturePixel& pixel = context.texture_pixels[pixel_index];
 
@@ -142,8 +151,7 @@ __device__ inline GPUVec3 gpu_texture_value(const GPUTextureContext& context, in
                 return GPUVec3{1.0f, 0.0f, 1.0f};
             }
 
-            const float noise =
-                gpu_perlin_turbulence(context.perlin_data[texture.perlin_index], x, y, z, 7);
+            const float noise = gpu_perlin_turbulence(context.perlin_data[texture.perlin_index], x, y, z, 7);
 
             const float value = 0.5f * (1.0f + sinf(texture.scale * z + 10.0f * noise));
 

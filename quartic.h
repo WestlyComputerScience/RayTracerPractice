@@ -1,6 +1,10 @@
 #ifndef QUARTIC_H
 #define QUARTIC_H
 
+/**
+ * Below are helper functions to handle degree reduction.
+ */
+
 inline int solve_linear(real a, real b, std::vector<real>& roots) {
     if (std::abs(a) < 1e-12)
         return 0;
@@ -234,6 +238,9 @@ inline int solve_polynomial_degree_4(real a, real b, real c, real d, real e, std
     return static_cast<int>(roots.size());
 }
 
+/**
+ * Abstract hittable for quartics.
+ */
 class Quartic : public Hittable {
     private:
         virtual int solve_quartic(real a, real b, real c, real d, real e, std::vector<real>& roots) const = 0;

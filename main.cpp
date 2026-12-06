@@ -554,8 +554,7 @@ Scene cube_mapping() {
     world.add(make_shared<Triangle>(apex, p4, p1, pyramid_material));
 
     shared_ptr<Material> light_material = make_shared<DiffuseLight>(Color(15, 15, 15));
-    auto light_shape =
-        make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), light_material);
+    auto light_shape = make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), light_material);
     world.add(light_shape);
     lights.add(light_shape);
 
@@ -586,8 +585,7 @@ Scene quadrics_cornell_box() {
 
     world.add(make_shared<Quad>(Point3(555,0,0), Vec3(0,555,0), Vec3(0,0,555), green));
     world.add(make_shared<Quad>(Point3(0,0,0), Vec3(0,555,0), Vec3(0,0,555), red));
-    auto light_shape =
-        make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), light);
+    auto light_shape = make_shared<Quad>(Point3(343, 554, 332), Vec3(-130, 0, 0), Vec3(0, 0, -105), light);
     world.add(light_shape);
     HittableList lights;
     lights.add(light_shape);
@@ -783,8 +781,7 @@ int main(int argc, char** argv) {
 
         #ifndef ENABLE_CUDA
             if (backend == RenderBackend::gpu) {
-                throw std::runtime_error(
-                    "This executable was built without CUDA support; build westly_ray_tracer.");
+                throw std::runtime_error("This executable was built without CUDA support; build westly_ray_tracer.");
             }
         #endif
 

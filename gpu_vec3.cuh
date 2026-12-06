@@ -6,6 +6,10 @@
 
 #include "gpu_camera.h"
 
+/**
+ * GPU implementation of the CPU vec3.
+ */
+
 __host__ __device__ inline GPUVec3 operator+(const GPUVec3& a, const GPUVec3& b) {
     return GPUVec3{a.x + b.x, a.y + b.y, a.z + b.z};
 }
@@ -64,8 +68,7 @@ __host__ __device__ inline GPUVec3 gpu_reflect(const GPUVec3& direction, const G
     return direction - 2.0f * gpu_dot(direction, normal) * normal;
 }
 
-__host__ __device__ inline GPUVec3 gpu_refract(const GPUVec3& direction, const GPUVec3& normal,
-                                               float eta) {
+__host__ __device__ inline GPUVec3 gpu_refract(const GPUVec3& direction, const GPUVec3& normal, float eta) {
     float cos_theta = fminf(gpu_dot(-direction, normal), 1.0f);
 
     GPUVec3 perpendicular = eta * (direction + cos_theta * normal);

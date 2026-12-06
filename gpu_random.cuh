@@ -1,6 +1,10 @@
 #ifndef GPU_RANDOM_CUH
 #define GPU_RANDOM_CUH
 
+/**
+ * A fast, GPU thread-safe way to get random numbers.
+ */
+
 __device__ inline unsigned int gpu_hash_seed(unsigned int seed) {
     seed ^= seed >> 16;
     seed *= 0x7feb352d;
