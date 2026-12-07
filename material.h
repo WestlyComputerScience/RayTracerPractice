@@ -265,7 +265,7 @@ class GGXMaterial : public Material {
         /**
          * Evaluates the GGX nromal dist function for microfacet normal h and macro normal n.
          */
-        real distribution_ggx(const Vec3& n, const Vec3& h real roughness) const {
+        real distribution_ggx(const Vec3& n, const Vec3& h, real roughness) const {
             real alpha = roughness * roughness;
             real alpha2 = alpha * alpha;
 

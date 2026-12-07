@@ -83,35 +83,23 @@ class Camera {
         /**
         * Evaluates incoming radiance for a ray through recursive path tracing.
         */
-        Color ray_color(
-            const Ray& r,
-            int depth,
-            const Hittable& world,
-            const HittableList& lights
-        ) const {
+        Color ray_color(const Ray& r, int depth, const Hittable& world, const HittableList& lights) const {
             if (depth <= 0) return Color(0, 0, 0);
 
             HitRecord rec;
 
             if (!world.hit(r, Interval(0.001, infinity), rec))
-                return config.background;
+                return config.use_cube_map ? skybox.sample(r.direction()) : config.background;
 
             ScatterRecord srec;
 
-            Color color_from_emission =
-                rec.mat->emitted(r, rec, rec.u, rec.v, rec.p);
+            Color color_from_emission = rec.mat->emitted(r, rec, rec.u, rec.v, rec.p);
 
             if (!rec.mat->scatter(r, rec, srec))
                 return color_from_emission;
 
             if (srec.skip_pdf) {
-                return color_from_emission + srec.attenuation *
-                    ray_color(
-                        srec.skip_pdf_ray,
-                        depth - 1,
-                        world,
-                        lights
-                    );
+                return color_from_emission + srec.attenuation * ray_color(srec.skip_pdf_ray, depth - 1, world, lights);
             }
 
             if (lights.objects.empty()) {
@@ -121,22 +109,14 @@ class Camera {
                 if (pdf_value <= 1e-8)
                     return color_from_emission;
 
-                Color sample_color =
-                    ray_color(scattered, depth - 1, world, lights);
+                Color sample_color = ray_color(scattered, depth - 1, world, lights);
 
-                Color scattering_value = rec.mat->scattering_value(
-                    r,
-                    rec,
-                    scattered,
-                    srec.attenuation
-                );
+                Color scattering_value = rec.mat->scattering_value(r, rec, scattered, srec.attenuation);
 
-                return color_from_emission
-                    + scattering_value * (1.0 / pdf_value) * sample_color;
+                return color_from_emission + scattering_value * (1.0 / pdf_value) * sample_color;
             }
 
-            shared_ptr<Pdf> light_ptr =
-                make_shared<HittablePdf>(lights, rec.p);
+            shared_ptr<Pdf> light_ptr = make_shared<HittablePdf>(lights, rec.p);
 
             MixturePdf p(light_ptr, srec.pdf_ptr);
 
@@ -147,18 +127,11 @@ class Camera {
             if (pdf_value <= 1e-8)
                 return color_from_emission;
 
-            Color sample_color =
-                ray_color(scattered, depth - 1, world, lights);
+            Color sample_color = ray_color(scattered, depth - 1, world, lights);
 
-            Color scattering_value = rec.mat->scattering_value(
-                r,
-                rec,
-                scattered,
-                srec.attenuation
-            );
+            Color scattering_value = rec.mat->scattering_value(r, rec, scattered, srec.attenuation);
 
-            return color_from_emission
-                + scattering_value * (1.0 / pdf_value) * sample_color;
+            return color_from_emission + scattering_value * (1.0 / pdf_value) * sample_color;
         }
     public:
         CameraConfig config;
@@ -309,7 +282,7 @@ class Camera {
                 }
             }
 
-            const char* output_file = "cool.hdr";
+            const char* output_file = config.output_filename.c_str();
 
             if (stbi_write_hdr(
                 output_file,

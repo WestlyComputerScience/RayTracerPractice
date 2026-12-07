@@ -2,6 +2,7 @@
 #define CAMERA_CONFIG_H
 
 #include "common_constants.h"
+#include <string>
 
 /**
  * Data bundle of camera settings to share between the CPU and GPU.
@@ -22,6 +23,8 @@ struct CameraConfig {
     Vec3 vup = Vec3(0, 1, 0);
 
     Color background = Color(0, 0, 0);
+    bool use_cube_map = false;
+    std::string output_filename = "cool.hdr";
 };
 
 #endif

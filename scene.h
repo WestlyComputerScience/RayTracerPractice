@@ -11,6 +11,8 @@ enum class SceneId {
     perlin_spheres,
     triangles,
     hat,
+    pyramids_and_spheres,
+    moonlit_platform,
     poop_emoji,
     quads,
     simple_light,
